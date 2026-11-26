@@ -1,19 +1,70 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fetchNearbyUsers, sendChatMessage, updateLocation } from "../services/api";
-import type { ChatMessage, Coordinates, NearbyUser } from "../types";
+import { io, type Socket } from "socket.io-client";
+import {
+  addMediaComment,
+  fetchCampusMedia,
+  fetchDirectMessages,
+  fetchDmThreads,
+  fetchLoungeMessages,
+  fetchNearbyUsers,
+  fetchNotifications,
+  getSessionToken,
+  markNotificationsRead,
+  markPresenceOffline,
+  postDirectMessage,
+  postLoungeMessage,
+  sendChatMessage,
+  toggleMediaLike,
+  updateLocation,
+  uploadCampusMedia,
+} from "../services/api";
+import type {
+  AppNotification,
+  CampusMediaItem,
+  ChatMessage,
+  Coordinates,
+  DirectMessage,
+  DmThreadSummary,
+  FavoriteUser,
+  GenderOption,
+  LoungeMessage,
+  MediaKind,
+  NearbyUser,
+  ReelFilter,
+  VibeOption,
+} from "../types";
 
-type Screen = "permission" | "profile" | "main";
+export type Screen = "permission" | "profile" | "main";
+export type MainTab = "radar" | "chat" | "photos" | "reels";
 type LocationMode = "real" | "demo";
 type ViewMode = "list" | "map";
+type ListTab = "nearby" | "favorites";
 
 const PROFILE_KEY = "campusradius_web_profile";
+const FAVORITES_KEY = "campusradius_web_favorites";
 const UPDATE_INTERVAL_MS = 15000;
-const DEMO_COORDS = {
+const DEMO_COORDS: Coordinates = {
   latitude: 17.385,
   longitude: 78.4867,
 };
 
-// ─── localStorage safety wrapper (Safari private mode throws) ──────────────
+const ALIAS_WORDS = [
+  "Wanderer",
+  "Explorer",
+  "Stargazer",
+  "Drifter",
+  "CampusGhost",
+  "NightOwl",
+  "Compass",
+  "Spark",
+];
+
+function generateAnonymousAlias(): string {
+  const word = ALIAS_WORDS[Math.floor(Math.random() * ALIAS_WORDS.length)];
+  const num = Math.floor(100 + Math.random() * 899);
+  return `${word} #${num}`;
+}
+
 function safeLocalStorageGet(key: string): string | null {
   try {
     return localStorage.getItem(key);
@@ -26,19 +77,40 @@ function safeLocalStorageSet(key: string, value: string): void {
   try {
     localStorage.setItem(key, value);
   } catch {
-    // Silently fail in Safari private mode
+    // Ignore storage failures in restricted contexts
   }
 }
 
-// ─── Geolocation error helper ─────────────────────────────────────────────
+function createEphemeralAnonAlias(): string {
+  return generateAnonymousAlias();
+}
+
+function loadSavedFavorites(): FavoriteUser[] {
+  const raw = safeLocalStorageGet(FAVORITES_KEY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (entry): entry is FavoriteUser =>
+        Boolean(entry) &&
+        typeof entry === "object" &&
+        typeof entry.username === "string" &&
+        entry.username.trim().length > 0
+    );
+  } catch {
+    return [];
+  }
+}
+
 function geolocationErrorMessage(error: GeolocationPositionError): string {
   switch (error.code) {
     case error.PERMISSION_DENIED:
-      return "Location permission denied. Please allow location access in your browser settings.";
+      return "Location permission denied. You can allow location access in your browser or use the demo campus.";
     case error.POSITION_UNAVAILABLE:
       return "Location unavailable. Your device could not determine your position.";
     case error.TIMEOUT:
-      return "Location request timed out. Please check your connection and try again.";
+      return "Location request timed out. Please try again or use the demo campus.";
     default:
       return "Unable to access location. Please try again.";
   }
@@ -46,17 +118,48 @@ function geolocationErrorMessage(error: GeolocationPositionError): string {
 
 export function useCampusRadiusController() {
   const [screen, setScreen] = useState<Screen>("permission");
+  const [activeTab, setActiveTab] = useState<MainTab>("radar");
   const [username, setUsername] = useState("");
+  const [anonAlias, setAnonAlias] = useState<string>(() => createEphemeralAnonAlias());
+  const [isAnonymous, setIsAnonymous] = useState(true);
   const [bio, setBio] = useState("");
-  const [isVisible, setIsVisible] = useState(false);
-  const [radius, setRadius] = useState(100);
+  const [vibe, setVibe] = useState<VibeOption>("Open to chat");
+  const [gender, setGender] = useState<GenderOption>("prefer_not_to_say");
+  const [isVisible, setIsVisible] = useState(true);
+  const [radius, setRadius] = useState(150);
   const [coords, setCoords] = useState<Coordinates | null>(null);
+  const [isDemoMode, setIsDemoMode] = useState(false);
   const [nearbyUsers, setNearbyUsers] = useState<NearbyUser[]>([]);
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [permissionMessage, setPermissionMessage] = useState("");
-  const [viewMode, setViewMode] = useState<ViewMode>("list");
+  const [viewMode, setViewMode] = useState<ViewMode>("map");
+  const [listTab, setListTab] = useState<ListTab>("nearby");
+  const [favorites, setFavorites] = useState<FavoriteUser[]>(() => loadSavedFavorites());
+
+  // Live Anonymous Chat & One-Message Opener Threads state
+  const [loungeMessages, setLoungeMessages] = useState<LoungeMessage[]>([]);
+  const [activePeer, setActivePeer] = useState<NearbyUser | null>(null);
+  const [directMessages, setDirectMessages] = useState<DirectMessage[]>([]);
+  const [dmThreads, setDmThreads] = useState<DmThreadSummary[]>([]);
+
+  // In-App & Browser Notifications state
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [browserNotifPermission, setBrowserNotifPermission] = useState<
+    NotificationPermission | "unsupported"
+  >(() =>
+    typeof window !== "undefined" && "Notification" in window
+      ? Notification.permission
+      : "unsupported"
+  );
+  const notifiedIdsRef = useRef<Set<string>>(new Set());
+
+  // Campus Photos & Reels state
+  const [mediaItems, setMediaItems] = useState<CampusMediaItem[]>([]);
+  const [selectedReelId, setSelectedReelId] = useState<string | null>(null);
+
+  // Campus AI Assistant state
   const [chatOpen, setChatOpen] = useState(false);
   const [chatInput, setChatInput] = useState("");
   const [chatLoading, setChatLoading] = useState(false);
@@ -64,35 +167,122 @@ export function useCampusRadiusController() {
     {
       role: "assistant",
       content:
-        "Hi, I can help you find nearby users, explain visibility, and summarize the list on the map.",
+        "Hi! I can summarize who is nearby, explain Anonymous Mode and radius settings, or help you explore campus drops.",
     },
   ]);
-  // Track document visibility state reactively
+
   const [isTabVisible, setIsTabVisible] = useState(
     typeof document !== "undefined" ? document.visibilityState === "visible" : true
   );
 
   const intervalRef = useRef<ReturnType<typeof globalThis.setInterval> | null>(null);
   const locationModeRef = useRef<LocationMode>("real");
+  const demoCoordsRef = useRef<Coordinates>(DEMO_COORDS);
+  const socketRef = useRef<Socket | null>(null);
+  const activePeerRef = useRef<NearbyUser | null>(null);
+  activePeerRef.current = activePeer;
+  const screenRef = useRef<Screen>(screen);
+  screenRef.current = screen;
 
-  // ─── Reactively track tab visibility (fixes Safari sync issue) ─────────
+  const activeHandle = useMemo(() => {
+    if (isAnonymous) return anonAlias;
+    return username.trim() || anonAlias;
+  }, [anonAlias, isAnonymous, username]);
+
+  const activeHandleRef = useRef(activeHandle);
+  activeHandleRef.current = activeHandle;
+
+  // Presence strictly while app is open & foregrounded — no background tracking
   useEffect(() => {
-    const handleVisibilityChange = () => {
-      setIsTabVisible(document.visibilityState === "visible");
+    const goOffline = () => {
+      if (screenRef.current === "main" && activeHandleRef.current) {
+        void markPresenceOffline(activeHandleRef.current, true);
+      }
     };
+
+    const handleVisibilityChange = () => {
+      const visible = document.visibilityState === "visible";
+      setIsTabVisible(visible);
+      if (!visible) {
+        goOffline();
+      }
+    };
+
     document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("pagehide", goOffline);
+    window.addEventListener("beforeunload", goOffline);
     return () => {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("pagehide", goOffline);
+      window.removeEventListener("beforeunload", goOffline);
     };
   }, []);
 
+  const showBrowserNotification = useCallback((notif: AppNotification) => {
+    if (notifiedIdsRef.current.has(notif.id)) return;
+    notifiedIdsRef.current.add(notif.id);
+    if (typeof window === "undefined" || !("Notification" in window)) return;
+    if (Notification.permission !== "granted") return;
+
+    const title =
+      notif.type === "opener"
+        ? `New anonymous wave from ${notif.from}`
+        : `${notif.from} replied — chat unlocked`;
+    try {
+      new Notification(title, {
+        body: notif.preview,
+        icon: "/pwa-192x192.png",
+        tag: notif.id,
+      });
+    } catch {
+      // Ignore browser notification errors in restricted iframes
+    }
+  }, []);
+
+  const requestBrowserNotificationPermission = useCallback(async () => {
+    if (typeof window === "undefined" || !("Notification" in window)) {
+      setBrowserNotifPermission("unsupported");
+      return;
+    }
+    try {
+      const result = await Notification.requestPermission();
+      setBrowserNotifPermission(result);
+    } catch {
+      // Ignore permission request errors
+    }
+  }, []);
+
+  const refreshThreadsAndNotifications = useCallback(
+    async (handle: string) => {
+      if (!handle || !getSessionToken(handle)) return;
+      try {
+        const [threads, notifRes] = await Promise.all([
+          fetchDmThreads(handle),
+          fetchNotifications(handle),
+        ]);
+        setDmThreads(threads);
+        setNotifications(notifRes.notifications);
+        for (const item of notifRes.notifications) {
+          if (!item.read) {
+            showBrowserNotification(item);
+          } else {
+            notifiedIdsRef.current.add(item.id);
+          }
+        }
+      } catch (e) {
+        console.error("Failed to refresh threads/notifications:", e);
+      }
+    },
+    [showBrowserNotification]
+  );
+
   const canSync = useMemo(() => {
-    return screen === "main" && isTabVisible && Boolean(username.trim());
-  }, [screen, isTabVisible, username]);
+    return screen === "main" && isTabVisible && Boolean(activeHandle);
+  }, [screen, isTabVisible, activeHandle]);
 
   const getCurrentPosition = useCallback(async (): Promise<Coordinates> => {
     if (locationModeRef.current === "demo") {
-      return DEMO_COORDS;
+      return demoCoordsRef.current;
     }
 
     return new Promise((resolve, reject) => {
@@ -104,14 +294,38 @@ export function useCampusRadiusController() {
           });
         },
         (geoError) => reject(new Error(geolocationErrorMessage(geoError))),
-        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 }
       );
     });
   }, []);
 
+  const refreshLoungeAndMedia = useCallback(
+    async (position: Coordinates, activeRadius: number, handle: string) => {
+      try {
+        const [lounge, media] = await Promise.all([
+          fetchLoungeMessages({
+            latitude: position.latitude,
+            longitude: position.longitude,
+            radius: activeRadius,
+          }),
+          fetchCampusMedia({
+            latitude: position.latitude,
+            longitude: position.longitude,
+            viewer: handle,
+          }),
+        ]);
+        setLoungeMessages(lounge);
+        setMediaItems(media);
+      } catch (e) {
+        console.error("Failed to refresh lounge/media:", e);
+      }
+    },
+    []
+  );
+
   const syncAndFetch = useCallback(
     async (manual = false) => {
-      if (!username.trim()) return;
+      if (!activeHandle) return;
 
       try {
         setError("");
@@ -125,8 +339,11 @@ export function useCampusRadiusController() {
         setCoords(position);
 
         await updateLocation({
-          username: username.trim(),
-          bio: bio.trim(),
+          username: activeHandle,
+          bio: isAnonymous ? "" : bio.trim(),
+          vibe,
+          gender,
+          isAnonymous,
           latitude: position.latitude,
           longitude: position.longitude,
           radius,
@@ -134,48 +351,257 @@ export function useCampusRadiusController() {
         });
 
         const users = await fetchNearbyUsers({
-          username: username.trim(),
+          username: activeHandle,
           latitude: position.latitude,
           longitude: position.longitude,
           radius,
         });
 
         setNearbyUsers(users);
-      } catch (syncError) {
+
+        if (socketRef.current?.connected) {
+          socketRef.current.emit("register", {
+            username: activeHandle,
+            sessionToken: getSessionToken(activeHandle),
+            lat: position.latitude,
+            lng: position.longitude,
+            radius,
+            isVisible,
+            isAnonymous,
+          });
+        }
+
+        await Promise.all([
+          refreshLoungeAndMedia(position, radius, activeHandle),
+          refreshThreadsAndNotifications(activeHandle),
+        ]);
+      } catch (syncError: unknown) {
         console.error(syncError);
+        const status =
+          typeof syncError === "object" &&
+          syncError !== null &&
+          "response" in syncError
+            ? (syncError as { response?: { status?: number } }).response?.status
+            : undefined;
+        if (isAnonymous && (status === 401 || status === 403)) {
+          setAnonAlias(generateAnonymousAlias());
+          return;
+        }
+        const axiosMessage =
+          typeof syncError === "object" &&
+          syncError !== null &&
+          "response" in syncError &&
+          typeof (syncError as { response?: { data?: { error?: unknown } } }).response?.data
+            ?.error === "string"
+            ? (syncError as { response?: { data?: { error?: string } } }).response?.data?.error
+            : undefined;
         setError(
-          syncError instanceof Error
-            ? syncError.message
-            : "Could not load nearby users. Check backend URL and network."
+          axiosMessage ||
+            (syncError instanceof Error
+              ? syncError.message
+              : "Could not sync nearby users. Please check your connection and try again.")
         );
       } finally {
         setLoading(false);
         setRefreshing(false);
       }
     },
-    [bio, getCurrentPosition, isVisible, radius, username]
+    [
+      activeHandle,
+      bio,
+      gender,
+      getCurrentPosition,
+      isAnonymous,
+      isVisible,
+      radius,
+      refreshLoungeAndMedia,
+      refreshThreadsAndNotifications,
+      vibe,
+    ]
   );
 
-  const requestPermission = useCallback(async () => {
+  // Real-time Socket.IO connection (active only while screen === "main" and tab is visible)
+  useEffect(() => {
+    if (screen !== "main" || !isTabVisible) return;
+
+    const socket = io(window.location.origin, {
+      transports: ["websocket", "polling"],
+      reconnection: true,
+    });
+    socketRef.current = socket;
+
+    socket.on("connect", () => {
+      const currentCoords = coords || demoCoordsRef.current;
+      socket.emit("register", {
+        username: activeHandleRef.current,
+        sessionToken: getSessionToken(activeHandleRef.current),
+        lat: currentCoords.latitude,
+        lng: currentCoords.longitude,
+        radius,
+        isVisible,
+        isAnonymous,
+      });
+    });
+
+    socket.on("nearby_change", (event: { type?: string; username?: string }) => {
+      if (event?.type === "offline" && event.username) {
+        const offlineKey = event.username.toLowerCase();
+        setNearbyUsers((prev) =>
+          prev.filter((u) => u.username.toLowerCase() !== offlineKey)
+        );
+        setDmThreads((prev) =>
+          prev.map((t) =>
+            t.peer.toLowerCase() === offlineKey ? { ...t, peerGender: undefined } : t
+          )
+        );
+        setActivePeer((prev) =>
+          prev && prev.username.toLowerCase() === offlineKey
+            ? { ...prev, gender: undefined }
+            : prev
+        );
+      }
+    });
+
+    socket.on("notification:new", (notif: AppNotification) => {
+      setNotifications((prev) => {
+        if (prev.some((n) => n.id === notif.id)) return prev;
+        return [notif, ...prev].slice(0, 50);
+      });
+      showBrowserNotification(notif);
+      void refreshThreadsAndNotifications(activeHandleRef.current);
+    });
+
+    socket.on("lounge:message", (msg: LoungeMessage) => {
+      setLoungeMessages((prev) => {
+        if (prev.some((m) => m.id === msg.id)) return prev;
+        return [...prev, msg].slice(-100);
+      });
+    });
+
+    socket.on("dm:message", (msg: DirectMessage) => {
+      const meKey = activeHandleRef.current.toLowerCase();
+      void refreshThreadsAndNotifications(activeHandleRef.current);
+      const peer = activePeerRef.current;
+      if (!peer) return;
+      const peerKey = peer.username.toLowerCase();
+      const matchesThread =
+        (msg.from.toLowerCase() === meKey && msg.to.toLowerCase() === peerKey) ||
+        (msg.from.toLowerCase() === peerKey && msg.to.toLowerCase() === meKey);
+      if (!matchesThread) return;
+
+      setDirectMessages((prev) => {
+        if (prev.some((m) => m.id === msg.id)) return prev;
+        return [...prev, msg];
+      });
+    });
+
+    socket.on("media:created", (item: CampusMediaItem) => {
+      setMediaItems((prev) => {
+        if (prev.some((m) => m.id === item.id)) return prev;
+        return [item, ...prev];
+      });
+    });
+
+    socket.on(
+      "media:updated",
+      (patch: { id: string; likes: number; comments: CampusMediaItem["comments"] }) => {
+        setMediaItems((prev) =>
+          prev.map((m) =>
+            m.id === patch.id ? { ...m, likes: patch.likes, comments: patch.comments } : m
+          )
+        );
+      }
+    );
+
+    return () => {
+      socket.disconnect();
+      socketRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen, isTabVisible]);
+
+  // Fetch direct messages whenever activePeer changes
+  useEffect(() => {
+    if (!activePeer || !activeHandle) {
+      setDirectMessages([]);
+      return;
+    }
+    let cancelled = false;
+    fetchDirectMessages(activeHandle, activePeer.username)
+      .then((msgs) => {
+        if (!cancelled) setDirectMessages(msgs);
+      })
+      .catch((e) => console.error("DM load error:", e));
+    return () => {
+      cancelled = true;
+    };
+  }, [activePeer, activeHandle]);
+
+  const loadSavedProfileIfAny = useCallback(() => {
+    const savedProfile = safeLocalStorageGet(PROFILE_KEY);
+    if (!savedProfile) return null;
+    try {
+      const parsed = JSON.parse(savedProfile) as { username?: string; bio?: string };
+      if (parsed.username) {
+        setUsername(parsed.username);
+        setBio(parsed.bio || "");
+        return parsed;
+      }
+    } catch {
+      // Ignore corrupt profile JSON
+    }
+    return null;
+  }, []);
+
+  // Enter anonymously using live GPS (no username/ID required)
+  const enterAnonymouslyWithLocation = useCallback(async () => {
+    setPermissionMessage("");
     if (!navigator.geolocation) {
       setPermissionMessage(
-        "Geolocation is not supported by this browser. Try Chrome, Firefox, or Safari."
+        "Geolocation is not supported by this browser. Try Demo Campus instead."
+      );
+      return;
+    }
+    try {
+      locationModeRef.current = "real";
+      setIsDemoMode(false);
+      const current = await getCurrentPosition();
+      setCoords(current);
+      setIsAnonymous(true);
+      setIsVisible(true);
+      setScreen("main");
+    } catch (permissionError) {
+      console.error(permissionError);
+      setPermissionMessage(
+        permissionError instanceof Error
+          ? permissionError.message
+          : "Location permission denied. You can also try Demo Campus."
+      );
+    }
+  }, [getCurrentPosition]);
+
+  // Enter with optional profile setup + live GPS
+  const requestPermission = useCallback(async () => {
+    setPermissionMessage("");
+    if (!navigator.geolocation) {
+      setPermissionMessage(
+        "Geolocation is not supported by this browser. Try Demo Campus instead."
       );
       return;
     }
 
     try {
       locationModeRef.current = "real";
+      setIsDemoMode(false);
       const current = await getCurrentPosition();
       setCoords(current);
 
-      const savedProfile = safeLocalStorageGet(PROFILE_KEY);
-      if (savedProfile) {
-        const parsed = JSON.parse(savedProfile) as { username: string; bio: string };
-        setUsername(parsed.username || "");
-        setBio(parsed.bio || "");
-        setScreen(parsed.username ? "main" : "profile");
+      const saved = loadSavedProfileIfAny();
+      if (saved?.username) {
+        setIsAnonymous(false);
+        setScreen("main");
       } else {
+        setIsAnonymous(false);
         setScreen("profile");
       }
     } catch (permissionError) {
@@ -186,28 +612,48 @@ export function useCampusRadiusController() {
           : "Location permission denied. Please allow location access."
       );
     }
-  }, [getCurrentPosition]);
+  }, [getCurrentPosition, loadSavedProfileIfAny]);
 
-  const continueWithDemoLocation = useCallback(async () => {
-    locationModeRef.current = "demo";
-    setCoords(DEMO_COORDS);
+  // Instant demo campus entry (anonymous by default, zero friction)
+  const continueWithDemoLocation = useCallback(
+    async (anonymous = true) => {
+      locationModeRef.current = "demo";
+      setIsDemoMode(true);
+      setCoords(demoCoordsRef.current);
 
-    const savedProfile = safeLocalStorageGet(PROFILE_KEY);
-    if (savedProfile) {
-      const parsed = JSON.parse(savedProfile) as { username: string; bio: string };
-      setUsername(parsed.username || "");
-      setBio(parsed.bio || "");
-      setScreen(parsed.username ? "main" : "profile");
-      return;
-    }
+      if (anonymous) {
+        setIsAnonymous(true);
+        setIsVisible(true);
+        setScreen("main");
+        return;
+      }
 
-    setScreen("profile");
-  }, []);
+      const saved = loadSavedProfileIfAny();
+      if (saved?.username) {
+        setIsAnonymous(false);
+        setScreen("main");
+        return;
+      }
+      setIsAnonymous(false);
+      setScreen("profile");
+    },
+    [loadSavedProfileIfAny]
+  );
+
+  const moveDemoCoords = useCallback(
+    (next: Coordinates) => {
+      if (locationModeRef.current !== "demo") return;
+      demoCoordsRef.current = next;
+      setCoords(next);
+      syncAndFetch(false);
+    },
+    [syncAndFetch]
+  );
 
   const saveProfile = useCallback(() => {
     const cleanUsername = username.trim();
     if (!cleanUsername) {
-      setError("Username is required.");
+      setError("Username is required (or choose Continue Anonymously).");
       return;
     }
 
@@ -218,14 +664,266 @@ export function useCampusRadiusController() {
 
     setUsername(cleanUsername);
     setBio(bio.trim());
+    setIsAnonymous(false);
+    setError("");
     setScreen("main");
   }, [bio, username]);
 
+  const skipToAnonymous = useCallback(() => {
+    if (!coords) {
+      locationModeRef.current = "demo";
+      setIsDemoMode(true);
+      setCoords(demoCoordsRef.current);
+    }
+    setIsAnonymous(true);
+    setError("");
+    setScreen("main");
+  }, [coords]);
+
+  const shuffleAlias = useCallback(() => {
+    setAnonAlias(generateAnonymousAlias());
+  }, []);
+
+  const toggleAnonymousMode = useCallback(() => {
+    setIsAnonymous((prev) => {
+      const next = !prev;
+      if (!next && !username.trim()) {
+        setScreen("profile");
+      }
+      return next;
+    });
+  }, [username]);
+
+  const favoriteUsernames = useMemo(
+    () => new Set(favorites.map((user) => user.username.toLowerCase())),
+    [favorites]
+  );
+
+  const toggleFavorite = useCallback((user: NearbyUser | FavoriteUser) => {
+    const key = user.username.toLowerCase();
+    setFavorites((current) => {
+      const exists = current.some((entry) => entry.username.toLowerCase() === key);
+      const next = exists
+        ? current.filter((entry) => entry.username.toLowerCase() !== key)
+        : [
+            {
+              username: user.username,
+              bio: user.bio || "",
+              isAnonymous: user.isAnonymous,
+              vibe: user.vibe,
+              fullName: user.fullName,
+              instagram: user.instagram,
+              facebook: user.facebook,
+              course: user.course,
+              interests: user.interests,
+              savedAt: Date.now(),
+            },
+            ...current,
+          ];
+      safeLocalStorageSet(FAVORITES_KEY, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
+  // Refresh stored profile snapshots when bookmarked users are seen nearby
+  useEffect(() => {
+    if (nearbyUsers.length === 0) return;
+    setFavorites((current) => {
+      if (current.length === 0) return current;
+      const nearbyMap = new Map(nearbyUsers.map((u) => [u.username.toLowerCase(), u]));
+      let changed = false;
+      const updated = current.map((fav) => {
+        const live = nearbyMap.get(fav.username.toLowerCase());
+        if (!live) return fav;
+        if (
+          live.bio !== fav.bio ||
+          live.fullName !== fav.fullName ||
+          live.course !== fav.course ||
+          live.vibe !== fav.vibe ||
+          live.instagram !== fav.instagram ||
+          live.facebook !== fav.facebook
+        ) {
+          changed = true;
+          return {
+            ...fav,
+            bio: live.bio || "",
+            vibe: live.vibe,
+            fullName: live.fullName,
+            course: live.course,
+            instagram: live.instagram,
+            facebook: live.facebook,
+            interests: live.interests,
+          };
+        }
+        return fav;
+      });
+      if (changed) {
+        safeLocalStorageSet(FAVORITES_KEY, JSON.stringify(updated));
+        return updated;
+      }
+      return current;
+    });
+  }, [nearbyUsers]);
+
+  // Anonymous Nearby Lounge & 1-on-1 Whisper handlers
+  const handleSendLounge = useCallback(
+    async (text: string, photoDataUrl?: string) => {
+      const pos = coords || demoCoordsRef.current;
+      const created = await postLoungeMessage({
+        senderAlias: activeHandle,
+        isAnonymous,
+        text,
+        photoDataUrl,
+        latitude: pos.latitude,
+        longitude: pos.longitude,
+      });
+      setLoungeMessages((prev) => {
+        if (prev.some((m) => m.id === created.id)) return prev;
+        return [...prev, { ...created, distance: 0 }];
+      });
+    },
+    [activeHandle, coords, isAnonymous]
+  );
+
+  const handleSendDirect = useCallback(
+    async (peerUsername: string, text: string, photoDataUrl?: string) => {
+      const created = await postDirectMessage({
+        from: activeHandle,
+        to: peerUsername,
+        isAnonymous,
+        text,
+        photoDataUrl,
+      });
+      setDirectMessages((prev) => {
+        if (prev.some((m) => m.id === created.id)) return prev;
+        return [...prev, created];
+      });
+      await refreshThreadsAndNotifications(activeHandle);
+    },
+    [activeHandle, isAnonymous, refreshThreadsAndNotifications]
+  );
+
+  const handleMarkNotificationRead = useCallback(
+    async (notificationId?: string) => {
+      if (!activeHandle) return;
+      try {
+        await markNotificationsRead(activeHandle, notificationId);
+        setNotifications((prev) =>
+          prev.map((n) => (!notificationId || n.id === notificationId ? { ...n, read: true } : n))
+        );
+      } catch (e) {
+        console.error("Failed to mark notification read:", e);
+      }
+    },
+    [activeHandle]
+  );
+
+  const openChatWithUser = useCallback((user: NearbyUser) => {
+    setActivePeer(user);
+    setActiveTab("chat");
+  }, []);
+
+  const openNotification = useCallback(
+    (notif: AppNotification) => {
+      void handleMarkNotificationRead(notif.id);
+      const existing = nearbyUsers.find(
+        (u) => u.username.toLowerCase() === notif.from.toLowerCase()
+      );
+      setActivePeer(
+        existing ?? {
+          username: notif.from,
+          bio: "",
+          distance: 0,
+          isAnonymous: notif.isAnonymous,
+          gender: notif.fromGender,
+        }
+      );
+      setActiveTab("chat");
+    },
+    [handleMarkNotificationRead, nearbyUsers]
+  );
+
+  const unreadNotificationsCount = useMemo(
+    () => notifications.filter((n) => !n.read).length,
+    [notifications]
+  );
+
+  // Media upload, like, comment handlers
+  const handlePublishMedia = useCallback(
+    async (payload: {
+      kind: MediaKind;
+      author: string;
+      isAnonymous: boolean;
+      caption: string;
+      spotLabel: string;
+      mediaUrl?: string;
+      mediaMime?: string;
+      slideUrls?: string[];
+      reelFilter?: ReelFilter;
+      soundMood?: string;
+      latitude: number;
+      longitude: number;
+    }) => {
+      const created = await uploadCampusMedia(payload);
+      setMediaItems((prev) => {
+        if (prev.some((m) => m.id === created.id)) return prev;
+        return [created, ...prev];
+      });
+      if (created.kind === "reel") {
+        setSelectedReelId(created.id);
+        setActiveTab("reels");
+      } else {
+        setActiveTab("photos");
+      }
+    },
+    []
+  );
+
+  const handleToggleMediaLike = useCallback(
+    async (mediaId: string) => {
+      try {
+        const updated = await toggleMediaLike(mediaId, activeHandle);
+        setMediaItems((prev) =>
+          prev.map((m) =>
+            m.id === mediaId
+              ? { ...m, likes: updated.likes, likedByMe: updated.likedByMe }
+              : m
+          )
+        );
+      } catch (e) {
+        console.error("Like error:", e);
+      }
+    },
+    [activeHandle]
+  );
+
+  const handleAddMediaComment = useCallback(
+    async (mediaId: string, text: string) => {
+      const updated = await addMediaComment(mediaId, {
+        author: activeHandle,
+        isAnonymous,
+        text,
+      });
+      setMediaItems((prev) =>
+        prev.map((m) => (m.id === mediaId ? { ...m, comments: updated.comments } : m))
+      );
+    },
+    [activeHandle, isAnonymous]
+  );
+
+  const openMediaItem = useCallback((item: CampusMediaItem) => {
+    if (item.kind === "reel") {
+      setSelectedReelId(item.id);
+      setActiveTab("reels");
+    } else {
+      setActiveTab("photos");
+    }
+  }, []);
+
+  // Campus AI helper chat
   const sendChat = useCallback(async () => {
     const prompt = chatInput.trim();
-    if (!prompt) {
-      return;
-    }
+    if (!prompt) return;
 
     setChatMessages((current) => [...current, { role: "user", content: prompt }]);
     setChatInput("");
@@ -234,8 +932,8 @@ export function useCampusRadiusController() {
     try {
       const response = await sendChatMessage({
         message: prompt,
-        username: username.trim(),
-        bio: bio.trim(),
+        username: activeHandle,
+        bio: isAnonymous ? "" : bio.trim(),
         nearbyUsers,
       });
 
@@ -249,15 +947,15 @@ export function useCampusRadiusController() {
         ...current,
         {
           role: "assistant",
-          content: "The chatbot is unavailable right now. Check OPENROUTER_API_KEY and try again.",
+          content: "The assistant is temporarily unavailable. Please try again in a moment.",
         },
       ]);
     } finally {
       setChatLoading(false);
     }
-  }, [bio, chatInput, nearbyUsers, username]);
+  }, [activeHandle, bio, chatInput, isAnonymous, nearbyUsers]);
 
-  // ─── Auto-sync interval ───────────────────────────────────────────────
+  // Auto-sync interval
   useEffect(() => {
     if (!canSync) {
       if (intervalRef.current) {
@@ -270,7 +968,6 @@ export function useCampusRadiusController() {
     syncAndFetch(false);
 
     intervalRef.current = globalThis.setInterval(() => {
-      // isTabVisible is guaranteed true here via canSync gate
       syncAndFetch(false);
     }, UPDATE_INTERVAL_MS);
 
@@ -282,23 +979,30 @@ export function useCampusRadiusController() {
     };
   }, [canSync, syncAndFetch]);
 
-  useEffect(() => {
-    if (screen === "main") {
-      syncAndFetch(false);
-    }
-  }, [isVisible, radius, screen, syncAndFetch]);
-
   return {
     screen,
+    setScreen,
+    activeTab,
+    setActiveTab,
     username,
     setUsername,
+    activeHandle,
+    isAnonymous,
+    toggleAnonymousMode,
+    shuffleAlias,
     bio,
     setBio,
+    vibe,
+    setVibe,
+    gender,
+    setGender,
     isVisible,
     setIsVisible,
     radius,
     setRadius,
     coords,
+    isDemoMode,
+    moveDemoCoords,
     nearbyUsers,
     loading,
     refreshing,
@@ -306,15 +1010,42 @@ export function useCampusRadiusController() {
     permissionMessage,
     viewMode,
     setViewMode,
+    listTab,
+    setListTab,
+    favorites,
+    favoriteUsernames,
+    toggleFavorite,
+    loungeMessages,
+    activePeer,
+    setActivePeer,
+    directMessages,
+    dmThreads,
+    notifications,
+    unreadNotificationsCount,
+    browserNotifPermission,
+    requestBrowserNotificationPermission,
+    handleMarkNotificationRead,
+    openNotification,
+    handleSendLounge,
+    handleSendDirect,
+    openChatWithUser,
+    mediaItems,
+    selectedReelId,
+    handlePublishMedia,
+    handleToggleMediaLike,
+    handleAddMediaComment,
+    openMediaItem,
     chatOpen,
     setChatOpen,
     chatInput,
     setChatInput,
     chatLoading,
     chatMessages,
+    enterAnonymouslyWithLocation,
     requestPermission,
     continueWithDemoLocation,
     saveProfile,
+    skipToAnonymous,
     syncAndFetch,
     sendChat,
   };

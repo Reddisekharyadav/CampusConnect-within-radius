@@ -1,54 +1,105 @@
 import { useCampusRadiusController } from "./hooks/useCampusRadius";
 import { MainScreen, PermissionScreen, ProfileScreen } from "./components/CampusScreens";
+import { OfflineIndicator } from "./components/PWAInstallButton";
 
 export default function App() {
   const campus = useCampusRadiusController();
 
   if (campus.screen === "permission") {
     return (
-      <PermissionScreen
-        onContinue={campus.requestPermission}
-        onDemo={campus.continueWithDemoLocation}
-        permissionMessage={campus.permissionMessage}
-      />
+      <>
+        <PermissionScreen
+          gender={campus.gender}
+          setGender={campus.setGender}
+          onEnterAnonymous={campus.enterAnonymouslyWithLocation}
+          onContinueWithProfile={campus.requestPermission}
+          onDemo={() => campus.continueWithDemoLocation(true)}
+          permissionMessage={campus.permissionMessage}
+        />
+        <OfflineIndicator />
+      </>
     );
   }
 
   if (campus.screen === "profile") {
     return (
-      <ProfileScreen
-        username={campus.username}
-        bio={campus.bio}
-        setUsername={campus.setUsername}
-        setBio={campus.setBio}
-        onSave={campus.saveProfile}
-        error={campus.error}
-      />
+      <>
+        <ProfileScreen
+          username={campus.username}
+          bio={campus.bio}
+          setUsername={campus.setUsername}
+          setBio={campus.setBio}
+          onSave={campus.saveProfile}
+          onSkipAnonymous={campus.skipToAnonymous}
+          error={campus.error}
+        />
+        <OfflineIndicator />
+      </>
     );
   }
 
   return (
-    <MainScreen
-      username={campus.username}
-      isVisible={campus.isVisible}
-      setIsVisible={campus.setIsVisible}
-      radius={campus.radius}
-      setRadius={campus.setRadius}
-      coords={campus.coords}
-      nearbyUsers={campus.nearbyUsers}
-      loading={campus.loading}
-      refreshing={campus.refreshing}
-      error={campus.error}
-      viewMode={campus.viewMode}
-      setViewMode={campus.setViewMode}
-      chatOpen={campus.chatOpen}
-      setChatOpen={campus.setChatOpen}
-      chatMessages={campus.chatMessages}
-      chatInput={campus.chatInput}
-      setChatInput={campus.setChatInput}
-      chatLoading={campus.chatLoading}
-      onRefresh={() => campus.syncAndFetch(true)}
-      onSendChat={campus.sendChat}
-    />
+    <>
+      <MainScreen
+        activeTab={campus.activeTab}
+        setActiveTab={campus.setActiveTab}
+        activeHandle={campus.activeHandle}
+        isAnonymous={campus.isAnonymous}
+        onToggleAnonymous={campus.toggleAnonymousMode}
+        onShuffleAlias={campus.shuffleAlias}
+        onEditProfile={() => campus.setScreen("profile")}
+        vibe={campus.vibe}
+        setVibe={campus.setVibe}
+        gender={campus.gender}
+        setGender={campus.setGender}
+        isVisible={campus.isVisible}
+        setIsVisible={campus.setIsVisible}
+        radius={campus.radius}
+        setRadius={campus.setRadius}
+        coords={campus.coords}
+        isDemoMode={campus.isDemoMode}
+        onMoveDemoCoords={campus.moveDemoCoords}
+        nearbyUsers={campus.nearbyUsers}
+        loading={campus.loading}
+        refreshing={campus.refreshing}
+        error={campus.error}
+        viewMode={campus.viewMode}
+        setViewMode={campus.setViewMode}
+        listTab={campus.listTab}
+        setListTab={campus.setListTab}
+        favorites={campus.favorites}
+        favoriteUsernames={campus.favoriteUsernames}
+        onToggleFavorite={campus.toggleFavorite}
+        loungeMessages={campus.loungeMessages}
+        activePeer={campus.activePeer}
+        onSelectPeer={campus.setActivePeer}
+        directMessages={campus.directMessages}
+        dmThreads={campus.dmThreads}
+        notifications={campus.notifications}
+        unreadNotificationsCount={campus.unreadNotificationsCount}
+        browserNotifPermission={campus.browserNotifPermission}
+        onRequestBrowserNotif={campus.requestBrowserNotificationPermission}
+        onMarkNotificationRead={campus.handleMarkNotificationRead}
+        onOpenNotification={campus.openNotification}
+        onSendLounge={campus.handleSendLounge}
+        onSendDirect={campus.handleSendDirect}
+        onOpenChatWithUser={campus.openChatWithUser}
+        mediaItems={campus.mediaItems}
+        selectedReelId={campus.selectedReelId}
+        onPublishMedia={campus.handlePublishMedia}
+        onToggleMediaLike={campus.handleToggleMediaLike}
+        onAddMediaComment={campus.handleAddMediaComment}
+        onOpenMediaItem={campus.openMediaItem}
+        chatOpen={campus.chatOpen}
+        setChatOpen={campus.setChatOpen}
+        chatMessages={campus.chatMessages}
+        chatInput={campus.chatInput}
+        setChatInput={campus.setChatInput}
+        chatLoading={campus.chatLoading}
+        onRefresh={() => campus.syncAndFetch(true)}
+        onSendChat={campus.sendChat}
+      />
+      <OfflineIndicator />
+    </>
   );
 }
