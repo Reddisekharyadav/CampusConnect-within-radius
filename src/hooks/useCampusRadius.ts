@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
 import {
   addMediaComment,
+  blockPeer,
+  fetchBlockedUsers,
   fetchCampusMedia,
   fetchDirectMessages,
   fetchDmThreads,
@@ -15,14 +17,18 @@ import {
   postLoungeMessage,
   sendChatMessage,
   toggleMediaLike,
+  unblockPeer,
   updateLocation,
   uploadCampusMedia,
 } from "../services/api";
+import { loadAndRecordDailyStreak } from "../utils/dailyStreak";
 import type {
   AppNotification,
+  BlockedPeer,
   CampusMediaItem,
   ChatMessage,
   Coordinates,
+  DailyStreakState,
   DirectMessage,
   DmThreadSummary,
   FavoriteUser,
@@ -42,6 +48,7 @@ type ListTab = "nearby" | "favorites";
 
 const PROFILE_KEY = "campusradius_web_profile";
 const FAVORITES_KEY = "campusradius_web_favorites";
+const BLOCKED_KEY = "campusradius_web_blocked_v1";
 const UPDATE_INTERVAL_MS = 15000;
 const DEMO_COORDS: Coordinates = {
   latitude: 17.385,
@@ -103,6 +110,46 @@ function loadSavedFavorites(): FavoriteUser[] {
   }
 }
 
+function loadSavedBlockedForHandle(handle: string): BlockedPeer[] {
+  const key = handle.trim().toLowerCase();
+  if (!key) return [];
+  const raw = safeLocalStorageGet(BLOCKED_KEY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const list = parsed?.[key];
+    if (!Array.isArray(list)) return [];
+    return list.filter(
+      (entry): entry is BlockedPeer =>
+        Boolean(entry) &&
+        typeof entry === "object" &&
+        typeof (entry as BlockedPeer).username === "string" &&
+        (entry as BlockedPeer).username.trim().length > 0
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveBlockedForHandle(handle: string, list: BlockedPeer[]): void {
+  const key = handle.trim().toLowerCase();
+  if (!key) return;
+  let parsed: Record<string, BlockedPeer[]> = {};
+  const raw = safeLocalStorageGet(BLOCKED_KEY);
+  if (raw) {
+    try {
+      const existing = JSON.parse(raw);
+      if (existing && typeof existing === "object" && !Array.isArray(existing)) {
+        parsed = existing as Record<string, BlockedPeer[]>;
+      }
+    } catch {
+      parsed = {};
+    }
+  }
+  parsed[key] = list;
+  safeLocalStorageSet(BLOCKED_KEY, JSON.stringify(parsed));
+}
+
 function geolocationErrorMessage(error: GeolocationPositionError): string {
   switch (error.code) {
     case error.PERMISSION_DENIED:
@@ -123,8 +170,23 @@ export function useCampusRadiusController() {
   const [anonAlias, setAnonAlias] = useState<string>(() => createEphemeralAnonAlias());
   const [isAnonymous, setIsAnonymous] = useState(true);
   const [bio, setBio] = useState("");
-  const [vibe, setVibe] = useState<VibeOption>("Open to chat");
+  const [activityTags, setActivityTags] = useState<string[]>(["Free to talk"]);
+  const vibe: VibeOption = (activityTags[0] || "") as VibeOption;
+  const setVibe = useCallback((next: VibeOption) => {
+    setActivityTags(next ? [next] : []);
+  }, []);
+  const toggleActivityTag = useCallback((tag: string) => {
+    setActivityTags((current) => {
+      const exists = current.some((item) => item.toLowerCase() === tag.toLowerCase());
+      if (exists) {
+        return current.filter((item) => item.toLowerCase() !== tag.toLowerCase());
+      }
+      if (current.length >= 3) return current;
+      return [...current, tag];
+    });
+  }, []);
   const [gender, setGender] = useState<GenderOption>("prefer_not_to_say");
+  const [dailyStreak] = useState<DailyStreakState>(() => loadAndRecordDailyStreak());
   const [isVisible, setIsVisible] = useState(true);
   const [radius, setRadius] = useState(150);
   const [coords, setCoords] = useState<Coordinates | null>(null);
@@ -137,6 +199,7 @@ export function useCampusRadiusController() {
   const [viewMode, setViewMode] = useState<ViewMode>("map");
   const [listTab, setListTab] = useState<ListTab>("nearby");
   const [favorites, setFavorites] = useState<FavoriteUser[]>(() => loadSavedFavorites());
+  const [blockedUsers, setBlockedUsers] = useState<BlockedPeer[]>([]);
 
   // Live Anonymous Chat & One-Message Opener Threads state
   const [loungeMessages, setLoungeMessages] = useState<LoungeMessage[]>([]);
@@ -191,6 +254,21 @@ export function useCampusRadiusController() {
 
   const activeHandleRef = useRef(activeHandle);
   activeHandleRef.current = activeHandle;
+
+  const blockedUsernames = useMemo(
+    () => new Set(blockedUsers.map((entry) => entry.username.toLowerCase())),
+    [blockedUsers]
+  );
+  const blockedUsernamesRef = useRef<Set<string>>(blockedUsernames);
+  blockedUsernamesRef.current = blockedUsernames;
+  const restoredBlocksHandleRef = useRef<string>("");
+
+  // Load any locally persisted blocks when switching handles
+  useEffect(() => {
+    const cached = loadSavedBlockedForHandle(activeHandle);
+    setBlockedUsers(cached);
+    restoredBlocksHandleRef.current = "";
+  }, [activeHandle]);
 
   // Presence strictly while app is open & foregrounded — no background tracking
   useEffect(() => {
@@ -256,13 +334,20 @@ export function useCampusRadiusController() {
     async (handle: string) => {
       if (!handle || !getSessionToken(handle)) return;
       try {
-        const [threads, notifRes] = await Promise.all([
+        const [threads, notifRes, serverBlocks] = await Promise.all([
           fetchDmThreads(handle),
           fetchNotifications(handle),
+          fetchBlockedUsers(handle),
         ]);
-        setDmThreads(threads);
-        setNotifications(notifRes.notifications);
-        for (const item of notifRes.notifications) {
+        setBlockedUsers(serverBlocks);
+        saveBlockedForHandle(handle, serverBlocks);
+        const blockSet = new Set(serverBlocks.map((b) => b.username.toLowerCase()));
+        setDmThreads(threads.filter((t) => !blockSet.has(t.peer.toLowerCase())));
+        const filteredNotifs = notifRes.notifications.filter(
+          (n) => !blockSet.has(n.from.toLowerCase())
+        );
+        setNotifications(filteredNotifs);
+        for (const item of filteredNotifs) {
           if (!item.read) {
             showBrowserNotification(item);
           } else {
@@ -307,6 +392,7 @@ export function useCampusRadiusController() {
             latitude: position.latitude,
             longitude: position.longitude,
             radius: activeRadius,
+            viewer: handle,
           }),
           fetchCampusMedia({
             latitude: position.latitude,
@@ -314,8 +400,9 @@ export function useCampusRadiusController() {
             viewer: handle,
           }),
         ]);
-        setLoungeMessages(lounge);
-        setMediaItems(media);
+        const blocked = blockedUsernamesRef.current;
+        setLoungeMessages(lounge.filter((m) => !blocked.has(m.senderAlias.toLowerCase())));
+        setMediaItems(media.filter((item) => !blocked.has(item.author.toLowerCase())));
       } catch (e) {
         console.error("Failed to refresh lounge/media:", e);
       }
@@ -342,6 +429,8 @@ export function useCampusRadiusController() {
           username: activeHandle,
           bio: isAnonymous ? "" : bio.trim(),
           vibe,
+          activityTags,
+          dailyStreak: dailyStreak.currentStreak,
           gender,
           isAnonymous,
           latitude: position.latitude,
@@ -350,6 +439,18 @@ export function useCampusRadiusController() {
           isVisible,
         });
 
+        // Reconcile any locally cached blocks for this handle with the server once per session
+        const handleKey = activeHandle.trim().toLowerCase();
+        if (restoredBlocksHandleRef.current !== handleKey) {
+          restoredBlocksHandleRef.current = handleKey;
+          const cachedBlocks = loadSavedBlockedForHandle(activeHandle);
+          if (cachedBlocks.length > 0) {
+            await Promise.allSettled(
+              cachedBlocks.map((entry) => blockPeer(activeHandle, entry.username))
+            );
+          }
+        }
+
         const users = await fetchNearbyUsers({
           username: activeHandle,
           latitude: position.latitude,
@@ -357,7 +458,8 @@ export function useCampusRadiusController() {
           radius,
         });
 
-        setNearbyUsers(users);
+        const blocked = blockedUsernamesRef.current;
+        setNearbyUsers(users.filter((u) => !blocked.has(u.username.toLowerCase())));
 
         if (socketRef.current?.connected) {
           socketRef.current.emit("register", {
@@ -407,8 +509,10 @@ export function useCampusRadiusController() {
       }
     },
     [
+      activityTags,
       activeHandle,
       bio,
+      dailyStreak.currentStreak,
       gender,
       getCurrentPosition,
       isAnonymous,
@@ -424,7 +528,17 @@ export function useCampusRadiusController() {
   useEffect(() => {
     if (screen !== "main" || !isTabVisible) return;
 
-    const socket = io(window.location.origin, {
+    let socketOrigin = window.location.origin;
+    const configuredApi = import.meta.env.VITE_API_BASE_URL;
+    if (configuredApi && /^https?:\/\//i.test(configuredApi)) {
+      try {
+        socketOrigin = new URL(configuredApi).origin;
+      } catch {
+        socketOrigin = window.location.origin;
+      }
+    }
+
+    const socket = io(socketOrigin, {
       transports: ["websocket", "polling"],
       reconnection: true,
     });
@@ -462,7 +576,42 @@ export function useCampusRadiusController() {
       }
     });
 
+    socket.on("blocks:updated", (payload: { blocked?: BlockedPeer[] }) => {
+      if (!Array.isArray(payload?.blocked)) return;
+      const nextList = payload.blocked;
+      setBlockedUsers(nextList);
+      saveBlockedForHandle(activeHandleRef.current, nextList);
+      const nextSet = new Set(nextList.map((b) => b.username.toLowerCase()));
+      setNearbyUsers((prev) => prev.filter((u) => !nextSet.has(u.username.toLowerCase())));
+      setDmThreads((prev) => prev.filter((t) => !nextSet.has(t.peer.toLowerCase())));
+      setNotifications((prev) => prev.filter((n) => !nextSet.has(n.from.toLowerCase())));
+      setLoungeMessages((prev) =>
+        prev.filter((m) => !nextSet.has(m.senderAlias.toLowerCase()))
+      );
+      setMediaItems((prev) => prev.filter((item) => !nextSet.has(item.author.toLowerCase())));
+      if (
+        activePeerRef.current &&
+        nextSet.has(activePeerRef.current.username.toLowerCase())
+      ) {
+        setActivePeer(null);
+        setDirectMessages([]);
+      }
+    });
+
+    socket.on("peer:unavailable", (event: { username?: string }) => {
+      if (!event?.username) return;
+      const key = event.username.toLowerCase();
+      setNearbyUsers((prev) => prev.filter((u) => u.username.toLowerCase() !== key));
+      setDmThreads((prev) => prev.filter((t) => t.peer.toLowerCase() !== key));
+      setNotifications((prev) => prev.filter((n) => n.from.toLowerCase() !== key));
+      if (activePeerRef.current?.username.toLowerCase() === key) {
+        setActivePeer(null);
+        setDirectMessages([]);
+      }
+    });
+
     socket.on("notification:new", (notif: AppNotification) => {
+      if (blockedUsernamesRef.current.has(notif.from.toLowerCase())) return;
       setNotifications((prev) => {
         if (prev.some((n) => n.id === notif.id)) return prev;
         return [notif, ...prev].slice(0, 50);
@@ -472,6 +621,7 @@ export function useCampusRadiusController() {
     });
 
     socket.on("lounge:message", (msg: LoungeMessage) => {
+      if (blockedUsernamesRef.current.has(msg.senderAlias.toLowerCase())) return;
       setLoungeMessages((prev) => {
         if (prev.some((m) => m.id === msg.id)) return prev;
         return [...prev, msg].slice(-100);
@@ -479,6 +629,12 @@ export function useCampusRadiusController() {
     });
 
     socket.on("dm:message", (msg: DirectMessage) => {
+      if (
+        blockedUsernamesRef.current.has(msg.from.toLowerCase()) ||
+        blockedUsernamesRef.current.has(msg.to.toLowerCase())
+      ) {
+        return;
+      }
       const meKey = activeHandleRef.current.toLowerCase();
       void refreshThreadsAndNotifications(activeHandleRef.current);
       const peer = activePeerRef.current;
@@ -496,6 +652,7 @@ export function useCampusRadiusController() {
     });
 
     socket.on("media:created", (item: CampusMediaItem) => {
+      if (blockedUsernamesRef.current.has(item.author.toLowerCase())) return;
       setMediaItems((prev) => {
         if (prev.some((m) => m.id === item.id)) return prev;
         return [item, ...prev];
@@ -711,6 +868,8 @@ export function useCampusRadiusController() {
               bio: user.bio || "",
               isAnonymous: user.isAnonymous,
               vibe: user.vibe,
+              activityTags: user.activityTags,
+              dailyStreak: user.dailyStreak,
               fullName: user.fullName,
               instagram: user.instagram,
               facebook: user.facebook,
@@ -735,11 +894,15 @@ export function useCampusRadiusController() {
       const updated = current.map((fav) => {
         const live = nearbyMap.get(fav.username.toLowerCase());
         if (!live) return fav;
+        const nextTagsKey = (live.activityTags || []).join("|");
+        const prevTagsKey = (fav.activityTags || []).join("|");
         if (
           live.bio !== fav.bio ||
           live.fullName !== fav.fullName ||
           live.course !== fav.course ||
           live.vibe !== fav.vibe ||
+          live.dailyStreak !== fav.dailyStreak ||
+          nextTagsKey !== prevTagsKey ||
           live.instagram !== fav.instagram ||
           live.facebook !== fav.facebook
         ) {
@@ -748,6 +911,8 @@ export function useCampusRadiusController() {
             ...fav,
             bio: live.bio || "",
             vibe: live.vibe,
+            activityTags: live.activityTags,
+            dailyStreak: live.dailyStreak,
             fullName: live.fullName,
             course: live.course,
             instagram: live.instagram,
@@ -819,9 +984,55 @@ export function useCampusRadiusController() {
   );
 
   const openChatWithUser = useCallback((user: NearbyUser) => {
+    if (blockedUsernamesRef.current.has(user.username.toLowerCase())) return;
     setActivePeer(user);
     setActiveTab("chat");
   }, []);
+
+  const handleBlockUser = useCallback(
+    async (targetUsername: string) => {
+      const cleanTarget = targetUsername.trim();
+      if (!cleanTarget || !activeHandle) return;
+      const targetKey = cleanTarget.toLowerCase();
+      if (targetKey === activeHandle.trim().toLowerCase()) return;
+
+      const res = await blockPeer(activeHandle, cleanTarget);
+      const nextBlocked = res.blockedUsers;
+      setBlockedUsers(nextBlocked);
+      saveBlockedForHandle(activeHandle, nextBlocked);
+
+      setNearbyUsers((prev) => prev.filter((u) => u.username.toLowerCase() !== targetKey));
+      setDmThreads((prev) => prev.filter((t) => t.peer.toLowerCase() !== targetKey));
+      setNotifications((prev) => prev.filter((n) => n.from.toLowerCase() !== targetKey));
+      setLoungeMessages((prev) =>
+        prev.filter((m) => m.senderAlias.toLowerCase() !== targetKey)
+      );
+      setMediaItems((prev) => prev.filter((item) => item.author.toLowerCase() !== targetKey));
+
+      if (activePeerRef.current?.username.toLowerCase() === targetKey) {
+        setActivePeer(null);
+        setDirectMessages([]);
+      }
+    },
+    [activeHandle]
+  );
+
+  const handleUnblockUser = useCallback(
+    async (targetUsername: string) => {
+      const cleanTarget = targetUsername.trim();
+      if (!cleanTarget || !activeHandle) return;
+
+      const res = await unblockPeer(activeHandle, cleanTarget);
+      const nextBlocked = res.blockedUsers;
+      setBlockedUsers(nextBlocked);
+      saveBlockedForHandle(activeHandle, nextBlocked);
+
+      if (screenRef.current === "main") {
+        void syncAndFetch(true);
+      }
+    },
+    [activeHandle, syncAndFetch]
+  );
 
   const openNotification = useCallback(
     (notif: AppNotification) => {
@@ -994,6 +1205,9 @@ export function useCampusRadiusController() {
     setBio,
     vibe,
     setVibe,
+    activityTags,
+    toggleActivityTag,
+    dailyStreak,
     gender,
     setGender,
     isVisible,
@@ -1015,6 +1229,10 @@ export function useCampusRadiusController() {
     favorites,
     favoriteUsernames,
     toggleFavorite,
+    blockedUsers,
+    blockedUsernames,
+    handleBlockUser,
+    handleUnblockUser,
     loungeMessages,
     activePeer,
     setActivePeer,

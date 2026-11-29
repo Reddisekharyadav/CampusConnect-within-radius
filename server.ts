@@ -95,6 +95,8 @@ interface StoredUser {
   fullName?: string;
   bio: string;
   vibe?: string;
+  activityTags?: string[];
+  dailyStreak?: number;
   gender?: GenderOption;
   isAnonymous: boolean;
   instagram?: string;
@@ -153,6 +155,12 @@ interface StoredNotification {
   timestamp: string;
 }
 
+interface StoredBlockEntry {
+  username: string;
+  usernameKey: string;
+  blockedAt: string;
+}
+
 interface StoredMediaComment {
   id: string;
   author: string;
@@ -189,6 +197,8 @@ const userSchema = new mongoose.Schema<IUser>({
   fullName: { type: String, default: "", trim: true },
   bio: { type: String, default: "" },
   vibe: { type: String, default: "" },
+  activityTags: { type: [String], default: [] },
+  dailyStreak: { type: Number, default: 0 },
   gender: {
     type: String,
     enum: ["male", "female", "prefer_not_to_say"],
@@ -223,6 +233,26 @@ const UserModel =
   (mongoose.models.User as mongoose.Model<IUser> | undefined) ||
   mongoose.model<IUser>("User", userSchema);
 
+interface IBlock extends mongoose.Document {
+  blockerKey: string;
+  targetUsername: string;
+  targetKey: string;
+  blockedAt: Date;
+}
+
+const blockSchema = new mongoose.Schema<IBlock>({
+  blockerKey: { type: String, required: true, trim: true },
+  targetUsername: { type: String, required: true, trim: true },
+  targetKey: { type: String, required: true, trim: true },
+  blockedAt: { type: Date, default: Date.now },
+});
+
+blockSchema.index({ blockerKey: 1, targetKey: 1 }, { unique: true });
+
+const BlockModel =
+  (mongoose.models.Block as mongoose.Model<IBlock> | undefined) ||
+  mongoose.model<IBlock>("Block", blockSchema);
+
 // ─── Seeded Campus Preview State (Near DEMO_COORDS 17.385, 78.4867) ────────
 const inMemoryUsers: StoredUser[] = [
   {
@@ -231,6 +261,8 @@ const inMemoryUsers: StoredUser[] = [
     fullName: "Aisha Khan",
     bio: "CSE student usually around the central library and hackathon tables.",
     vibe: "Studying",
+    activityTags: ["Studying", "Coffee break"],
+    dailyStreak: 7,
     gender: "female",
     isAnonymous: false,
     instagram: "@aisha.codes",
@@ -248,7 +280,9 @@ const inMemoryUsers: StoredUser[] = [
     usernameKey: "rahul_design",
     fullName: "Rahul Mehta",
     bio: "UI/UX club volunteer. Happy to review app screens and campus posters.",
-    vibe: "Coffee break",
+    vibe: "Looking for lunch",
+    activityTags: ["Looking for lunch", "Free to talk"],
+    dailyStreak: 4,
     gender: "male",
     isAnonymous: false,
     instagram: "@rahul.pixel",
@@ -266,7 +300,9 @@ const inMemoryUsers: StoredUser[] = [
     usernameKey: "nearby ghost #204",
     fullName: "",
     bio: "",
-    vibe: "Open to chat",
+    vibe: "Free to talk",
+    activityTags: ["Free to talk", "Chilling"],
+    dailyStreak: 2,
     gender: "prefer_not_to_say",
     isAnonymous: true,
     interests: ["Anonymous", "Campus Walk"],
@@ -281,7 +317,9 @@ const inMemoryUsers: StoredUser[] = [
     usernameKey: "sneha_mba",
     fullName: "Sneha Reddy",
     bio: "MBA student looking for study partners and startup event buddies.",
-    vibe: "Exploring",
+    vibe: "Studying",
+    activityTags: ["Studying", "Exploring"],
+    dailyStreak: 12,
     gender: "female",
     isAnonymous: false,
     instagram: "@sneha.startups",
@@ -300,6 +338,8 @@ const inMemoryUsers: StoredUser[] = [
     fullName: "Arjun Nair",
     bio: "Guitarist near the amphitheatre. Drop by for acoustic jam sessions.",
     vibe: "Jamming",
+    activityTags: ["Jamming", "Free to talk"],
+    dailyStreak: 5,
     gender: "male",
     isAnonymous: false,
     instagram: "@arjun.jams",
@@ -346,13 +386,68 @@ const loungeMessages: StoredLoungeMessage[] = [
 
 const directMessages: StoredDirectMessage[] = [];
 const notificationsByUserKey = new Map<string, StoredNotification[]>();
+const blockedUsersByBlockerKey = new Map<string, Map<string, StoredBlockEntry>>();
 const PRESENCE_TTL_MS = Math.max(2000, Number(process.env.PRESENCE_TTL_MS) || 45_000);
+
+const hasBlocked = (blockerKey: string, targetKey: string): boolean => {
+  if (!blockerKey || !targetKey) return false;
+  return blockedUsersByBlockerKey.get(blockerKey)?.has(targetKey) ?? false;
+};
+
+const isBlockedBetween = (userAKey: string, userBKey: string): boolean => {
+  if (!userAKey || !userBKey) return false;
+  return hasBlocked(userAKey, userBKey) || hasBlocked(userBKey, userAKey);
+};
+
+const getBlockedListForUser = (blockerKey: string): Array<{ username: string; blockedAt: string }> => {
+  const map = blockedUsersByBlockerKey.get(blockerKey);
+  if (!map) return [];
+  return Array.from(map.values())
+    .map((entry) => ({ username: entry.username, blockedAt: entry.blockedAt }))
+    .sort((a, b) => new Date(b.blockedAt).getTime() - new Date(a.blockedAt).getTime());
+};
+
+const getDisplayNameForKey = (userKey: string): string => {
+  const found = inMemoryUsers.find((u) => u.usernameKey === userKey);
+  return found?.username || userKey;
+};
 
 const sanitizeGender = (value: unknown): GenderOption => {
   if (typeof value !== "string") return "prefer_not_to_say";
   const normalized = value.trim().toLowerCase();
   if (normalized === "male" || normalized === "female") return normalized;
   return "prefer_not_to_say";
+};
+
+const MAX_ACTIVITY_TAGS = 3;
+
+const sanitizeActivityTags = (value: unknown, fallbackVibe: string): string[] => {
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const clean = sanitizeString(item, 32);
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(clean);
+      if (result.length >= MAX_ACTIVITY_TAGS) break;
+    }
+    return result;
+  }
+
+  if (fallbackVibe) {
+    result.push(fallbackVibe);
+  }
+  return result;
+};
+
+const sanitizeDailyStreak = (value: unknown): number => {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.min(3650, Math.floor(num));
 };
 
 const isUserCurrentlyVisibleNearby = (
@@ -696,6 +791,7 @@ for (const demoUser of inMemoryUsers) {
 const notifyNearby = (updatedUser: StoredUser) => {
   connectedUsers.forEach((data, socketId) => {
     if (data.usernameKey === updatedUser.usernameKey) return;
+    if (isBlockedBetween(data.usernameKey, updatedUser.usernameKey)) return;
     const dist = getDistance(
       data.lat,
       data.lng,
@@ -711,6 +807,10 @@ const notifyNearby = (updatedUser: StoredUser) => {
           username: updatedUser.username,
           isAnonymous: updatedUser.isAnonymous,
           vibe: updatedUser.vibe,
+          activityTags: updatedUser.activityTags || [],
+          ...(updatedUser.dailyStreak && updatedUser.dailyStreak > 0
+            ? { dailyStreak: updatedUser.dailyStreak }
+            : {}),
           ...(publicGender ? { gender: publicGender } : {}),
           bio: updatedUser.isAnonymous ? "" : updatedUser.bio,
           isVisible: updatedUser.isVisible,
@@ -785,6 +885,8 @@ app.post("/api/update-location", async (req, res) => {
     username,
     bio,
     vibe,
+    activityTags,
+    dailyStreak,
     gender,
     isAnonymous,
     socialLinks,
@@ -823,6 +925,9 @@ app.post("/api/update-location", async (req, res) => {
   const safeAnon = Boolean(isAnonymous);
   const safeBio = safeAnon ? "" : sanitizeString(bio, 300);
   const safeVibe = sanitizeString(vibe, 40);
+  const safeActivityTags = sanitizeActivityTags(activityTags, safeVibe);
+  const effectiveVibe = Array.isArray(activityTags) ? safeActivityTags[0] || "" : safeVibe;
+  const safeDailyStreak = sanitizeDailyStreak(dailyStreak);
   const safeGender = sanitizeGender(gender);
 
   const safeSocialLinks: SocialLinks | undefined =
@@ -842,7 +947,9 @@ app.post("/api/update-location", async (req, res) => {
       username: trimmedUsername,
       usernameKey,
       bio: safeBio,
-      vibe: safeVibe,
+      vibe: effectiveVibe,
+      activityTags: safeActivityTags,
+      dailyStreak: safeDailyStreak,
       gender: safeGender,
       isAnonymous: safeAnon,
       socialLinks: safeSocialLinks,
@@ -920,7 +1027,8 @@ app.post("/api/nearby", async (req, res) => {
   }
 
   const safeRadius = clampRadius(radius);
-  const currentUsernameKey = sanitizeString(username, 64).toLowerCase();
+  const authedKey = getAuthenticatedUserKey(req);
+  const currentUsernameKey = authedKey || sanitizeString(username, 64).toLowerCase();
 
   try {
     const presenceCutoff = new Date(Date.now() - PRESENCE_TTL_MS);
@@ -954,6 +1062,8 @@ app.post("/api/nearby", async (req, res) => {
       return res.json(
         geoResults
           .filter((u) => {
+            const candidateKey = typeof u.usernameKey === "string" ? u.usernameKey : String(u.username || "").toLowerCase();
+            if (authedKey && isBlockedBetween(authedKey, candidateKey)) return false;
             const dist = Math.round(u.distance);
             return dist <= safeRadius && dist <= clampRadius(u.radius);
           })
@@ -970,6 +1080,13 @@ app.post("/api/nearby", async (req, res) => {
               username: u.username,
               isAnonymous: anon,
               vibe: u.vibe || "",
+              activityTags:
+                Array.isArray(u.activityTags) && u.activityTags.length > 0
+                  ? u.activityTags
+                  : u.vibe
+                  ? [u.vibe]
+                  : [],
+              ...(u.dailyStreak && u.dailyStreak > 0 ? { dailyStreak: u.dailyStreak } : {}),
               ...(publicGender ? { gender: publicGender } : {}),
               fullName: anon ? undefined : u.fullName,
               bio: anon ? "" : u.bio || "",
@@ -988,6 +1105,7 @@ app.post("/api/nearby", async (req, res) => {
     const nearby = inMemoryUsers
       .filter((u) => isUserCurrentlyVisibleNearby(u))
       .filter((u) => !currentUsernameKey || u.usernameKey !== currentUsernameKey)
+      .filter((u) => !authedKey || !isBlockedBetween(authedKey, u.usernameKey))
       .map((u) => {
         const anon = Boolean(u.isAnonymous);
         const publicGender = getPublicGenderIfVisible(u);
@@ -1000,6 +1118,13 @@ app.post("/api/nearby", async (req, res) => {
             username: u.username,
             isAnonymous: anon,
             vibe: u.vibe || "",
+            activityTags:
+              Array.isArray(u.activityTags) && u.activityTags.length > 0
+                ? u.activityTags
+                : u.vibe
+                ? [u.vibe]
+                : [],
+            ...(u.dailyStreak && u.dailyStreak > 0 ? { dailyStreak: u.dailyStreak } : {}),
             ...(publicGender ? { gender: publicGender } : {}),
             fullName: anon ? undefined : u.fullName,
             bio: anon ? "" : u.bio || "",
@@ -1025,14 +1150,170 @@ app.post("/api/nearby", async (req, res) => {
   }
 });
 
+// ─── Peer Blocking Management (Server-Authoritative) ───────────────────────
+app.get("/api/blocks/:me", async (req, res) => {
+  const meKey = sanitizeString(req.params.me, 64).toLowerCase();
+  if (!meKey) {
+    return res.status(400).json({ error: "Invalid user handle" });
+  }
+
+  const authedKey = getAuthenticatedUserKey(req);
+  if (!authedKey) {
+    return res.status(401).json({ error: "Authentication required to read blocked peers" });
+  }
+  if (authedKey !== meKey) {
+    return res.status(403).json({ error: "Not authorized to view another user's blocked peers" });
+  }
+
+  try {
+    const isMongoConnected = mongoose.connection.readyState === 1;
+    if (MONGODB_URI && !isPlaceholder && isMongoConnected) {
+      const docs = await BlockModel.find({ blockerKey: meKey }).sort({ blockedAt: -1 }).lean();
+      const map = new Map<string, StoredBlockEntry>();
+      for (const doc of docs) {
+        map.set(doc.targetKey, {
+          username: doc.targetUsername,
+          usernameKey: doc.targetKey,
+          blockedAt: new Date(doc.blockedAt).toISOString(),
+        });
+      }
+      blockedUsersByBlockerKey.set(meKey, map);
+    }
+    return res.json({ blocked: getBlockedListForUser(meKey) });
+  } catch (error) {
+    console.error("get blocks error:", error);
+    return res.status(500).json({ error: "Failed to fetch blocked peers" });
+  }
+});
+
+app.post("/api/blocks", async (req, res) => {
+  const safeUsername = sanitizeString(req.body?.username, 64);
+  const safeTarget = sanitizeString(req.body?.target, 64);
+
+  if (!safeUsername || !safeTarget) {
+    return res.status(400).json({ error: "username and target peer are required" });
+  }
+
+  const meKey = safeUsername.toLowerCase();
+  const targetKey = safeTarget.toLowerCase();
+
+  const authedKey = getAuthenticatedUserKey(req);
+  if (!authedKey) {
+    return res.status(401).json({ error: "Authentication required to block a peer" });
+  }
+  if (authedKey !== meKey) {
+    return res.status(403).json({ error: "Cannot manage blocked peers for another user" });
+  }
+  if (meKey === targetKey) {
+    return res.status(400).json({ error: "You cannot block yourself" });
+  }
+
+  const canonicalTargetName = getDisplayNameForKey(targetKey) === targetKey
+    ? safeTarget
+    : getDisplayNameForKey(targetKey);
+  const entry: StoredBlockEntry = {
+    username: canonicalTargetName,
+    usernameKey: targetKey,
+    blockedAt: new Date().toISOString(),
+  };
+
+  try {
+    let map = blockedUsersByBlockerKey.get(meKey);
+    if (!map) {
+      map = new Map<string, StoredBlockEntry>();
+      blockedUsersByBlockerKey.set(meKey, map);
+    }
+    if (!map.has(targetKey)) {
+      map.set(targetKey, entry);
+    }
+
+    const isMongoConnected = mongoose.connection.readyState === 1;
+    if (MONGODB_URI && !isPlaceholder && isMongoConnected) {
+      await BlockModel.findOneAndUpdate(
+        { blockerKey: meKey, targetKey },
+        {
+          $setOnInsert: {
+            blockerKey: meKey,
+            targetUsername: entry.username,
+            targetKey,
+            blockedAt: new Date(entry.blockedAt),
+          },
+        },
+        { upsert: true, new: true }
+      );
+    }
+
+    const blockedUsers = getBlockedListForUser(meKey);
+    const blockerDisplayName = getDisplayNameForKey(meKey) === meKey ? safeUsername : getDisplayNameForKey(meKey);
+
+    // Sync across blocker's open tabs
+    io.to(`user:${meKey}`).emit("blocks:updated", { blocked: blockedUsers });
+
+    // Silently remove the blocker from the target's live map/list and DM sidebar (privacy-preserving)
+    io.to(`user:${targetKey}`).emit("nearby_change", {
+      type: "offline",
+      username: blockerDisplayName,
+    });
+    io.to(`user:${targetKey}`).emit("peer:unavailable", {
+      username: blockerDisplayName,
+    });
+
+    const saved = map.get(targetKey) ?? entry;
+    return res.status(201).json({
+      success: true,
+      blocked: { username: saved.username, blockedAt: saved.blockedAt },
+      blockedUsers,
+    });
+  } catch (error) {
+    console.error("post blocks error:", error);
+    return res.status(500).json({ error: "Failed to block peer" });
+  }
+});
+
+app.delete("/api/blocks/:me/:target", async (req, res) => {
+  const meKey = sanitizeString(req.params.me, 64).toLowerCase();
+  const targetKey = sanitizeString(req.params.target, 64).toLowerCase();
+
+  if (!meKey || !targetKey) {
+    return res.status(400).json({ error: "Invalid user or target handle" });
+  }
+
+  const authedKey = getAuthenticatedUserKey(req);
+  if (!authedKey) {
+    return res.status(401).json({ error: "Authentication required to unblock a peer" });
+  }
+  if (authedKey !== meKey) {
+    return res.status(403).json({ error: "Cannot manage blocked peers for another user" });
+  }
+
+  try {
+    blockedUsersByBlockerKey.get(meKey)?.delete(targetKey);
+
+    const isMongoConnected = mongoose.connection.readyState === 1;
+    if (MONGODB_URI && !isPlaceholder && isMongoConnected) {
+      await BlockModel.deleteOne({ blockerKey: meKey, targetKey });
+    }
+
+    const blockedUsers = getBlockedListForUser(meKey);
+    io.to(`user:${meKey}`).emit("blocks:updated", { blocked: blockedUsers });
+
+    return res.json({ success: true, blockedUsers });
+  } catch (error) {
+    console.error("delete blocks error:", error);
+    return res.status(500).json({ error: "Failed to unblock peer" });
+  }
+});
+
 // ─── Anonymous Nearby Lounge (Location-Based Group Chat) ───────────────────
 app.get("/api/lounge-messages", (req, res) => {
   const lat = Number(req.query.latitude);
   const lng = Number(req.query.longitude);
   const radius = clampRadius(Number(req.query.radius || 500));
+  const authedKey = getAuthenticatedUserKey(req);
 
   const hasCoords = isValidCoordinate(lat, lng);
   const result = loungeMessages
+    .filter((m) => !authedKey || !isBlockedBetween(authedKey, m.senderAlias.toLowerCase()))
     .map((m) => ({
       ...m,
       distance: hasCoords ? Math.round(getDistance(lat, lng, m.latitude, m.longitude)) : undefined,
@@ -1101,6 +1382,7 @@ app.get("/api/dm-threads/:me", (req, res) => {
   }
 
   const summaries = Array.from(peerDisplayByKey.entries())
+    .filter(([peerKey]) => !isBlockedBetween(meKey, peerKey))
     .map(([peerKey, peerName]) => {
       const meta = getDmThreadMeta(meKey, peerKey);
       const peerGender = lookupPublicGenderByKey(peerKey);
@@ -1141,6 +1423,12 @@ app.get("/api/dm/:peer/:me", (req, res) => {
   }
   if (authedKey !== meKey && authedKey !== peerKey) {
     return res.status(403).json({ error: "Not authorized to view this conversation" });
+  }
+  if (isBlockedBetween(meKey, peerKey)) {
+    return res.status(403).json({
+      error: "This conversation is unavailable.",
+      code: "USER_BLOCKED",
+    });
   }
 
   const meta = getDmThreadMeta(meKey, peerKey);
@@ -1184,6 +1472,12 @@ app.post("/api/dm", (req, res) => {
   }
   if (fromKey === toKey) {
     return res.status(400).json({ error: "Cannot send a direct message to yourself" });
+  }
+  if (isBlockedBetween(fromKey, toKey)) {
+    return res.status(403).json({
+      error: "Unable to send direct message to this user.",
+      code: "USER_BLOCKED",
+    });
   }
 
   // Enforce the one-message anonymous opener ("wave") rule:
@@ -1269,15 +1563,15 @@ app.get("/api/notifications/:me", (req, res) => {
     return res.status(403).json({ error: "Not authorized to view another user's notifications" });
   }
 
-  const items = (notificationsByUserKey.get(meKey) ?? []).map(
-    ({ recipientKey: _rk, ...pub }) => {
+  const items = (notificationsByUserKey.get(meKey) ?? [])
+    .filter((n) => !isBlockedBetween(meKey, n.from.toLowerCase()))
+    .map(({ recipientKey: _rk, ...pub }) => {
       const fromGender = lookupPublicGenderByKey(pub.from.toLowerCase());
       return {
         ...pub,
         ...(fromGender ? { fromGender } : {}),
       };
-    }
-  );
+    });
   const unreadCount = items.filter((n) => !n.read).length;
   return res.json({ notifications: items, unreadCount });
 });
@@ -1303,7 +1597,9 @@ app.post("/api/notifications/:me/read", (req, res) => {
       item.read = true;
     }
   }
-  const unreadCount = list.filter((n) => !n.read).length;
+  const unreadCount = list.filter(
+    (n) => !n.read && !isBlockedBetween(meKey, n.from.toLowerCase())
+  ).length;
   return res.json({ success: true, unreadCount });
 });
 
@@ -1313,10 +1609,12 @@ app.get("/api/media", (req, res) => {
   const lat = Number(req.query.latitude);
   const lng = Number(req.query.longitude);
   const viewerKey = sanitizeString(req.query.viewer, 64).toLowerCase();
+  const authedKey = getAuthenticatedUserKey(req);
   const hasCoords = isValidCoordinate(lat, lng);
 
   const items = campusMedia
     .filter((item) => !kind || item.kind === kind)
+    .filter((item) => !authedKey || !isBlockedBetween(authedKey, item.author.toLowerCase()))
     .map((item) =>
       serializeMediaItem(item, viewerKey, hasCoords ? lat : undefined, hasCoords ? lng : undefined)
     )

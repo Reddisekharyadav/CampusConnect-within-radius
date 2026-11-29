@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  Ban,
   Hand,
   Image as ImageIcon,
   Lock,
@@ -11,6 +12,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { ActivityTagList, resolveUserActivityTags } from "./ActivityTagBadges";
 import type {
   DirectMessage,
   DmThreadSummary,
@@ -24,7 +26,7 @@ function ThreadGenderBadge({ gender }: Readonly<{ gender?: PublicGender }>) {
     return (
       <span
         data-gender="male"
-        className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[11px] font-semibold text-sky-700 whitespace-nowrap shrink-0"
+        className="inline-flex items-center gap-1 rounded-md border border-sky-200 dark:border-sky-800/80 bg-sky-50 dark:bg-sky-950/60 px-1.5 py-0.5 text-[11px] font-semibold text-sky-700 dark:text-sky-300 whitespace-nowrap shrink-0"
       >
         <span aria-hidden="true">♂</span>
         Male
@@ -35,7 +37,7 @@ function ThreadGenderBadge({ gender }: Readonly<{ gender?: PublicGender }>) {
     return (
       <span
         data-gender="female"
-        className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[11px] font-semibold text-rose-700 whitespace-nowrap shrink-0"
+        className="inline-flex items-center gap-1 rounded-md border border-rose-200 dark:border-rose-800/80 bg-rose-50 dark:bg-rose-950/60 px-1.5 py-0.5 text-[11px] font-semibold text-rose-700 dark:text-rose-300 whitespace-nowrap shrink-0"
       >
         <span aria-hidden="true">♀</span>
         Female
@@ -58,6 +60,7 @@ interface AnonymousChatProps {
   dmThreads: DmThreadSummary[];
   onSendLounge: (text: string, photoDataUrl?: string) => Promise<void>;
   onSendDirect: (peerUsername: string, text: string, photoDataUrl?: string) => Promise<void>;
+  onRequestBlockUser: (username: string, displayName: string) => void;
   radius: number;
 }
 
@@ -108,6 +111,7 @@ export function AnonymousChat({
   dmThreads,
   onSendLounge,
   onSendDirect,
+  onRequestBlockUser,
   radius,
 }: Readonly<AnonymousChatProps>) {
   const [draft, setDraft] = useState("");
@@ -222,17 +226,19 @@ export function AnonymousChat({
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
       {/* Left sidebar: Nearby Lounge + 1-on-1 nearby threads */}
-      <aside className="lg:col-span-4 rounded-2xl border border-slate-200 bg-white flex flex-col overflow-hidden">
-        <div className="border-b border-slate-100 p-4">
+      <aside className="lg:col-span-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col overflow-hidden">
+        <div className="border-b border-slate-100 dark:border-slate-800 p-4">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-base font-semibold text-slate-900">Anonymous Chat</h2>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              Anonymous Chat
+            </h2>
             <button
               type="button"
               onClick={onToggleAnonymous}
               className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                 isAnonymous
                   ? "bg-blue-600 text-white"
-                  : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                  : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700"
               }`}
               title="Toggle Anonymous Mode"
             >
@@ -240,15 +246,16 @@ export function AnonymousChat({
               {isAnonymous ? "Anonymous On" : "Profile Mode"}
             </button>
           </div>
-          <div className="mt-2 flex items-center justify-between gap-2 text-xs text-slate-500">
+          <div className="mt-2 flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
             <span className="truncate">
-              Chatting as <strong className="text-slate-800">{myHandle}</strong>
+              Chatting as{" "}
+              <strong className="text-slate-800 dark:text-slate-100">{myHandle}</strong>
             </span>
             {isAnonymous ? (
               <button
                 type="button"
                 onClick={onShuffleAlias}
-                className="inline-flex items-center gap-1 text-blue-600 hover:text-blue-700 font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 font-medium whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <RefreshCw size={12} aria-hidden="true" />
                 New alias
@@ -257,12 +264,14 @@ export function AnonymousChat({
           </div>
         </div>
 
-        <div className="divide-y divide-slate-100 overflow-y-auto max-h-[260px] lg:max-h-[480px]">
+        <div className="divide-y divide-slate-100 dark:divide-slate-800 overflow-y-auto max-h-[260px] lg:max-h-[480px]">
           <button
             type="button"
             onClick={() => onSelectPeer(null)}
             className={`w-full text-left px-4 py-3.5 flex items-center gap-3 transition-colors cursor-pointer ${
-              activePeer === null ? "bg-blue-50/70" : "hover:bg-slate-50"
+              activePeer === null
+                ? "bg-blue-50/70 dark:bg-blue-950/50"
+                : "hover:bg-slate-50 dark:hover:bg-slate-800/60"
             }`}
           >
             <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
@@ -270,14 +279,14 @@ export function AnonymousChat({
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-semibold text-slate-900 truncate">
+                <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
                   Nearby Radius Lounge
                 </span>
-                <span className="text-xs font-mono tabular-nums text-slate-500">
+                <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
                   {radius}m
                 </span>
               </div>
-              <p className="text-xs text-slate-500 truncate mt-0.5">
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
                 Location-only group chat · No ID required
               </p>
             </div>
@@ -302,14 +311,16 @@ export function AnonymousChat({
                 type="button"
                 onClick={() => onSelectPeer(user)}
                 className={`w-full text-left px-4 py-3.5 flex items-center gap-3 transition-colors cursor-pointer ${
-                  selected ? "bg-blue-50/70" : "hover:bg-slate-50"
+                  selected
+                    ? "bg-blue-50/70 dark:bg-blue-950/50"
+                    : "hover:bg-slate-50 dark:hover:bg-slate-800/60"
                 }`}
               >
                 <div
                   className={`w-10 h-10 rounded-xl flex items-center justify-center text-sm font-semibold shrink-0 ${
                     user.isAnonymous
-                      ? "bg-slate-900 text-white"
-                      : "bg-slate-100 text-slate-700"
+                      ? "bg-slate-900 dark:bg-slate-700 text-white"
+                      : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
                   }`}
                 >
                   {user.isAnonymous ? "?" : label.slice(0, 2).toUpperCase()}
@@ -317,30 +328,32 @@ export function AnonymousChat({
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-sm font-semibold text-slate-900 truncate">
+                      <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
                         {label}
                       </span>
                       <ThreadGenderBadge gender={resolveLivePeerGender(user.username)} />
                     </div>
-                    <span className="text-xs font-mono tabular-nums text-blue-600 shrink-0">
+                    <span className="text-xs font-mono tabular-nums text-blue-600 dark:text-blue-400 shrink-0">
                       {user.distance > 0 ? `${user.distance}m` : "Chat"}
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2 mt-0.5">
-                    <p className="text-xs text-slate-500 truncate">
+                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                       {summary?.lastMessage ||
-                        (user.isAnonymous
+                        (resolveUserActivityTags(user).length > 0
+                          ? resolveUserActivityTags(user).join(" · ")
+                          : user.isAnonymous
                           ? "Anonymous nearby · 1-msg wave"
-                          : user.vibe || user.bio || "Nearby student")}
+                          : user.bio || "Nearby student")}
                     </p>
                     {badgeText ? (
                       <span
                         className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-md shrink-0 ${
                           summary?.status === "unlocked"
-                            ? "bg-emerald-50 text-emerald-700"
+                            ? "bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300"
                             : summary?.isIncomingOpener
                             ? "bg-blue-600 text-white"
-                            : "bg-slate-100 text-slate-600"
+                            : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
                         }`}
                       >
                         {badgeText}
@@ -355,34 +368,34 @@ export function AnonymousChat({
       </aside>
 
       {/* Right panel: Active message stream */}
-      <section className="lg:col-span-8 rounded-2xl border border-slate-200 bg-white flex flex-col h-[520px] lg:h-[580px] overflow-hidden">
-        <div className="border-b border-slate-100 px-5 py-3.5 flex items-center justify-between gap-3">
+      <section className="lg:col-span-8 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col h-[520px] lg:h-[580px] overflow-hidden">
+        <div className="border-b border-slate-100 dark:border-slate-800 px-5 py-3.5 flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-sm font-semibold text-slate-900 truncate">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
                 {activePeer
                   ? `Whisper with ${activePeer.isAnonymous ? activePeer.username : activePeer.fullName || activePeer.username}`
                   : "Nearby Radius Lounge"}
               </h3>
               <ThreadGenderBadge gender={activePeerLiveGender} />
               {isUnlocked ? (
-                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 shrink-0">
+                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 dark:bg-emerald-950/70 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 shrink-0">
                   <Unlock size={11} aria-hidden="true" />
                   Unlocked
                 </span>
               ) : isWaitingForReply ? (
-                <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600 shrink-0">
+                <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 shrink-0">
                   <Lock size={11} aria-hidden="true" />
                   Waiting for reply
                 </span>
               ) : isIncomingWave ? (
-                <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700 shrink-0">
+                <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 dark:bg-blue-950/70 px-2 py-0.5 text-[11px] font-semibold text-blue-700 dark:text-blue-300 shrink-0">
                   <Hand size={11} aria-hidden="true" />
                   Wave received
                 </span>
               ) : null}
             </div>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               {activePeer
                 ? isUnlocked
                   ? "Reply received — both of you can chat freely any time"
@@ -393,29 +406,66 @@ export function AnonymousChat({
                   : `${activePeer.distance > 0 ? `${activePeer.distance}m away · ` : ""}Send 1 anonymous wave — chat unlocks if they reply`
                 : `Live location-based room · Everyone within ${radius}m can reply anonymously`}
             </p>
+            {activePeer ? (() => {
+              const livePeer = nearbyUsers.find(
+                (u) => u.username.toLowerCase() === activePeer.username.toLowerCase()
+              );
+              const peerTags = resolveUserActivityTags(livePeer ?? activePeer);
+              return peerTags.length > 0 ? (
+                <ActivityTagList tags={peerTags} compact className="mt-1.5" />
+              ) : null;
+            })() : null}
           </div>
           {activePeer ? (
-            <button
-              type="button"
-              onClick={() => onSelectPeer(null)}
-              className="text-xs font-medium text-blue-600 hover:text-blue-700 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Back to Lounge
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  onRequestBlockUser(
+                    activePeer.username,
+                    activePeer.isAnonymous
+                      ? activePeer.username
+                      : activePeer.fullName || activePeer.username
+                  )
+                }
+                aria-label={`Block ${
+                  activePeer.isAnonymous
+                    ? activePeer.username
+                    : activePeer.fullName || activePeer.username
+                }`}
+                className="min-h-[34px] px-2.5 rounded-lg border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950/80 text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Ban size={13} aria-hidden="true" />
+                Block
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectPeer(null)}
+                className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Back to Lounge
+              </button>
+            </div>
           ) : null}
         </div>
 
         <div
           ref={scrollRef}
-          className="flex-1 overflow-y-auto px-5 py-4 space-y-3 bg-slate-50/50"
+          className="flex-1 overflow-y-auto px-5 py-4 space-y-3 bg-slate-50/50 dark:bg-slate-950/60"
           role="log"
           aria-live="polite"
         >
           {activePeer === null ? (
             loungeMessages.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center text-center text-slate-500 px-6">
-                <MessageCircle size={28} className="text-slate-300 mb-2" aria-hidden="true" />
-                <p className="text-sm font-medium text-slate-700">No nearby messages yet</p>
+              <div className="h-full flex flex-col items-center justify-center text-center text-slate-500 dark:text-slate-400 px-6">
+                <MessageCircle
+                  size={28}
+                  className="text-slate-300 dark:text-slate-600 mb-2"
+                  aria-hidden="true"
+                />
+                <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                  No nearby messages yet
+                </p>
                 <p className="text-xs mt-1">
                   Say hello anonymously—only your distance and session alias are visible.
                 </p>
@@ -428,8 +478,10 @@ export function AnonymousChat({
                     key={msg.id}
                     className={`flex flex-col ${isMine ? "items-end" : "items-start"}`}
                   >
-                    <div className="flex items-center gap-1.5 text-[11px] text-slate-500 mb-1 px-1">
-                      <span className="font-medium text-slate-700">{msg.senderAlias}</span>
+                    <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mb-1 px-1">
+                      <span className="font-medium text-slate-700 dark:text-slate-300">
+                        {msg.senderAlias}
+                      </span>
                       {msg.distance !== undefined ? (
                         <>
                           <span aria-hidden="true">·</span>
@@ -443,7 +495,7 @@ export function AnonymousChat({
                       className={`max-w-[82%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
                         isMine
                           ? "bg-blue-600 text-white"
-                          : "bg-white border border-slate-200 text-slate-800"
+                          : "bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100"
                       }`}
                     >
                       {msg.photoDataUrl ? (
@@ -461,9 +513,9 @@ export function AnonymousChat({
               })
             )
           ) : directMessages.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-center text-slate-500 px-6">
-              <Hand size={28} className="text-blue-500 mb-2" aria-hidden="true" />
-              <p className="text-sm font-medium text-slate-800">
+            <div className="h-full flex flex-col items-center justify-center text-center text-slate-500 dark:text-slate-400 px-6">
+              <Hand size={28} className="text-blue-500 dark:text-blue-400 mb-2" aria-hidden="true" />
+              <p className="text-sm font-medium text-slate-800 dark:text-slate-100">
                 Send one anonymous opener ("wave")
               </p>
               <p className="text-xs mt-1 max-w-sm leading-relaxed">
@@ -479,8 +531,10 @@ export function AnonymousChat({
                   key={msg.id}
                   className={`flex flex-col ${isMine ? "items-end" : "items-start"}`}
                 >
-                  <div className="flex items-center gap-1.5 text-[11px] text-slate-500 mb-1 px-1">
-                    <span className="font-medium text-slate-700">{msg.from}</span>
+                  <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mb-1 px-1">
+                    <span className="font-medium text-slate-700 dark:text-slate-300">
+                      {msg.from}
+                    </span>
                     <span aria-hidden="true">·</span>
                     <span>{formatTime(msg.timestamp)}</span>
                   </div>
@@ -488,7 +542,7 @@ export function AnonymousChat({
                     className={`max-w-[82%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
                       isMine
                         ? "bg-blue-600 text-white"
-                        : "bg-white border border-slate-200 text-slate-800"
+                        : "bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100"
                     }`}
                   >
                     {msg.photoDataUrl ? (
@@ -509,17 +563,20 @@ export function AnonymousChat({
 
         {/* Composer */}
         {isWaitingForReply ? (
-          <div className="border-t border-slate-100 bg-slate-50 px-4 py-3.5 text-xs text-slate-600 flex items-center gap-2.5">
-            <Lock size={15} className="text-slate-400 shrink-0" aria-hidden="true" />
+          <div className="border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/90 px-4 py-3.5 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-2.5">
+            <Lock size={15} className="text-slate-400 dark:text-slate-500 shrink-0" aria-hidden="true" />
             <span>
               You sent your one anonymous opener. Chat unlocks automatically if they reply — no
               follow-ups or repeat pings.
             </span>
           </div>
         ) : (
-          <form onSubmit={handleSend} className="border-t border-slate-100 p-3 bg-white">
+          <form
+            onSubmit={handleSend}
+            className="border-t border-slate-100 dark:border-slate-800 p-3 bg-white dark:bg-slate-900"
+          >
             {isIncomingWave ? (
-              <div className="mb-2 rounded-lg bg-blue-50 border border-blue-100 px-3 py-2 text-xs text-blue-800">
+              <div className="mb-2 rounded-lg bg-blue-50 dark:bg-blue-950/60 border border-blue-100 dark:border-blue-900/80 px-3 py-2 text-xs text-blue-800 dark:text-blue-200">
                 Replying will unlock free two-way chat with{" "}
                 <strong>{activePeer?.username}</strong>.
               </div>
@@ -530,12 +587,12 @@ export function AnonymousChat({
                 <img
                   src={photoPreview}
                   alt="Attachment preview"
-                  className="h-20 w-20 rounded-xl object-cover border border-slate-200"
+                  className="h-20 w-20 rounded-xl object-cover border border-slate-200 dark:border-slate-700"
                 />
                 <button
                   type="button"
                   onClick={() => setPhotoPreview(null)}
-                  className="absolute -top-2 -right-2 w-6 h-6 rounded-full bg-slate-900 text-white flex items-center justify-center cursor-pointer"
+                  className="absolute -top-2 -right-2 w-6 h-6 rounded-full bg-slate-900 dark:bg-slate-700 text-white flex items-center justify-center cursor-pointer"
                   aria-label="Remove attached photo"
                 >
                   <X size={13} />
@@ -544,7 +601,7 @@ export function AnonymousChat({
             ) : null}
 
             {attachError ? (
-              <p className="text-xs text-red-600 mb-2" role="alert">
+              <p className="text-xs text-red-600 dark:text-red-400 mb-2" role="alert">
                 {attachError}
               </p>
             ) : null}
@@ -560,7 +617,7 @@ export function AnonymousChat({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="min-h-[44px] min-w-[44px] rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+                className="min-h-[44px] min-w-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 hover:text-slate-900 dark:hover:text-white flex items-center justify-center transition-colors shrink-0 cursor-pointer"
                 aria-label="Attach photo"
                 title="Attach photo"
               >
@@ -579,7 +636,7 @@ export function AnonymousChat({
                       : `Message ${activePeer.username}…`
                     : "Message everyone nearby anonymously…"
                 }
-                className="flex-1 min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm text-slate-900 focus:bg-white focus:border-blue-600 focus:outline-none"
+                className="flex-1 min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:bg-white dark:focus:bg-slate-900 focus:border-blue-600 focus:outline-none"
               />
               <button
                 type="submit"

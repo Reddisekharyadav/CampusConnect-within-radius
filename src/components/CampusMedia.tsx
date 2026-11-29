@@ -282,20 +282,20 @@ export function CreateMediaModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-slate-950/50 dark:bg-black/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Create campus photo or reel"
     >
-      <div className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl bg-white border border-slate-200 max-h-[92vh] overflow-y-auto shadow-xl">
-        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
-          <h2 className="text-base font-semibold text-slate-900">
+      <div className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 max-h-[92vh] overflow-y-auto shadow-xl">
+        <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 px-5 py-4">
+          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
             {kind === "photo" ? "Upload Campus Photo" : "Create Campus Reel"}
           </h2>
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[40px] min-w-[40px] rounded-xl text-slate-500 hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+            className="min-h-[40px] min-w-[40px] rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
             aria-label="Close"
           >
             <X size={18} />
@@ -303,7 +303,7 @@ export function CreateMediaModal({
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100">
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
             <button
               type="button"
               onClick={() => {
@@ -314,8 +314,8 @@ export function CreateMediaModal({
               }}
               className={`min-h-[40px] rounded-lg text-sm font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer ${
                 kind === "photo"
-                  ? "bg-white text-slate-900 shadow-xs"
-                  : "text-slate-600 hover:text-slate-900"
+                  ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs"
+                  : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
               }`}
             >
               <Camera size={15} aria-hidden="true" />
@@ -331,8 +331,8 @@ export function CreateMediaModal({
               }}
               className={`min-h-[40px] rounded-lg text-sm font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer ${
                 kind === "reel"
-                  ? "bg-white text-slate-900 shadow-xs"
-                  : "text-slate-600 hover:text-slate-900"
+                  ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs"
+                  : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
               }`}
             >
               <Film size={15} aria-hidden="true" />
@@ -341,7 +341,7 @@ export function CreateMediaModal({
           </div>
 
           {/* File picker */}
-          <label className="block rounded-2xl border-2 border-dashed border-slate-200 hover:border-blue-400 bg-slate-50 p-5 text-center cursor-pointer transition-colors">
+          <label className="block rounded-2xl border-2 border-dashed border-slate-200 dark:border-slate-700 hover:border-blue-400 dark:hover:border-blue-500 bg-slate-50 dark:bg-slate-800/60 p-5 text-center cursor-pointer transition-colors">
             <input
               type="file"
               accept={kind === "photo" ? "image/*" : "video/mp4,video/webm,video/quicktime,image/*"}
@@ -376,23 +376,31 @@ export function CreateMediaModal({
                     />
                   ))}
                 </div>
-                <p className="text-xs text-blue-700 font-medium">
+                <p className="text-xs text-blue-700 dark:text-blue-400 font-medium">
                   {slideUrls.length} photo{slideUrls.length > 1 ? "s" : ""} ready for animated reel
                 </p>
               </div>
             ) : (
               <div className="py-4">
                 {kind === "photo" ? (
-                  <Camera size={28} className="mx-auto text-slate-400 mb-2" aria-hidden="true" />
+                  <Camera
+                    size={28}
+                    className="mx-auto text-slate-400 dark:text-slate-500 mb-2"
+                    aria-hidden="true"
+                  />
                 ) : (
-                  <Film size={28} className="mx-auto text-slate-400 mb-2" aria-hidden="true" />
+                  <Film
+                    size={28}
+                    className="mx-auto text-slate-400 dark:text-slate-500 mb-2"
+                    aria-hidden="true"
+                  />
                 )}
-                <p className="text-sm font-medium text-slate-800">
+                <p className="text-sm font-medium text-slate-800 dark:text-slate-100">
                   {kind === "photo"
                     ? "Tap to choose a photo from your device"
                     : "Upload an MP4/WebM clip or 1–4 photos for an animated Reel"}
                 </p>
-                <p className="text-xs text-slate-500 mt-1">
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                   Pinned automatically to your current campus area
                 </p>
               </div>
@@ -402,17 +410,19 @@ export function CreateMediaModal({
           {kind === "reel" ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
                   Visual Look
                 </label>
-                <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-slate-100">
+                <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
                   {(["natural", "golden", "film", "noir"] as ReelFilter[]).map((f) => (
                     <button
                       key={f}
                       type="button"
                       onClick={() => setReelFilter(f)}
                       className={`py-1.5 text-xs font-medium rounded-lg capitalize cursor-pointer ${
-                        reelFilter === f ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
+                        reelFilter === f
+                          ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs"
+                          : "text-slate-600 dark:text-slate-400"
                       }`}
                     >
                       {f}
@@ -423,7 +433,7 @@ export function CreateMediaModal({
               <div>
                 <label
                   htmlFor="sound-mood"
-                  className="block text-xs font-medium text-slate-600 mb-1.5"
+                  className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5"
                 >
                   Soundtrack / Vibe
                 </label>
@@ -433,14 +443,17 @@ export function CreateMediaModal({
                   value={soundMood}
                   onChange={(e) => setSoundMood(e.target.value)}
                   placeholder="Acoustic Sunset · Lo-Fi"
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-blue-600 focus:outline-none"
                 />
               </div>
             </div>
           ) : null}
 
           <div>
-            <label htmlFor="spot-label" className="block text-xs font-medium text-slate-600 mb-1">
+            <label
+              htmlFor="spot-label"
+              className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1"
+            >
               Campus Spot
             </label>
             <input
@@ -449,12 +462,15 @@ export function CreateMediaModal({
               value={spotLabel}
               onChange={(e) => setSpotLabel(e.target.value)}
               placeholder="e.g., Central Library, Amphitheatre, Coffee Cart"
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-blue-600 focus:outline-none"
             />
           </div>
 
           <div>
-            <label htmlFor="media-caption" className="block text-xs font-medium text-slate-600 mb-1">
+            <label
+              htmlFor="media-caption"
+              className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1"
+            >
               Caption
             </label>
             <textarea
@@ -463,13 +479,13 @@ export function CreateMediaModal({
               value={caption}
               onChange={(e) => setCaption(e.target.value)}
               placeholder="What's happening around here?"
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none resize-none"
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-blue-600 focus:outline-none resize-none"
             />
           </div>
 
-          <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 cursor-pointer">
-            <span className="flex items-center gap-2 text-sm text-slate-700 font-medium">
-              <Shield size={16} className="text-blue-600" aria-hidden="true" />
+          <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 px-3.5 py-2.5 cursor-pointer">
+            <span className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200 font-medium">
+              <Shield size={16} className="text-blue-600 dark:text-blue-400" aria-hidden="true" />
               Post anonymously (hide my ID)
             </span>
             <input
@@ -480,7 +496,7 @@ export function CreateMediaModal({
             />
           </label>
 
-          {error ? <p className="text-xs text-red-600">{error}</p> : null}
+          {error ? <p className="text-xs text-red-600 dark:text-red-400">{error}</p> : null}
 
           <button
             type="submit"
@@ -533,8 +549,10 @@ export function CampusPhotoFeed({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-slate-900">Campus Moments</h2>
-          <p className="text-sm text-slate-500">
+          <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+            Campus Moments
+          </h2>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
             Live photos dropped around your radius—anonymous or named.
           </p>
         </div>
@@ -549,10 +567,16 @@ export function CampusPhotoFeed({
       </div>
 
       {photos.length === 0 ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center">
-          <Camera size={32} className="mx-auto text-slate-300 mb-3" aria-hidden="true" />
-          <p className="text-sm font-medium text-slate-800">No campus photos yet</p>
-          <p className="text-xs text-slate-500 mt-1">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center">
+          <Camera
+            size={32}
+            className="mx-auto text-slate-300 dark:text-slate-600 mb-3"
+            aria-hidden="true"
+          />
+          <p className="text-sm font-medium text-slate-800 dark:text-slate-100">
+            No campus photos yet
+          </p>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             Be the first to share a snapshot from your spot.
           </p>
         </div>
@@ -563,15 +587,19 @@ export function CampusPhotoFeed({
             return (
               <article
                 key={photo.id}
-                className="rounded-2xl border border-slate-200 bg-white overflow-hidden flex flex-col"
+                className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden flex flex-col"
               >
                 <div className="px-4 py-3 flex items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <p className="text-sm font-semibold text-slate-900 truncate">
+                    <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
                       {photo.author}
                     </p>
-                    <div className="flex items-center gap-1.5 text-xs text-slate-500 mt-0.5">
-                      <MapPin size={12} className="text-blue-600 shrink-0" aria-hidden="true" />
+                    <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      <MapPin
+                        size={12}
+                        className="text-blue-600 dark:text-blue-400 shrink-0"
+                        aria-hidden="true"
+                      />
                       <span className="truncate">{photo.spotLabel}</span>
                       {photo.distance !== undefined ? (
                         <>
@@ -581,7 +609,7 @@ export function CampusPhotoFeed({
                       ) : null}
                     </div>
                   </div>
-                  <span className="text-xs text-slate-400 whitespace-nowrap shrink-0">
+                  <span className="text-xs text-slate-400 dark:text-slate-500 whitespace-nowrap shrink-0">
                     {photo.isAnonymous ? "Anonymous" : "Student"}
                   </span>
                 </div>
@@ -591,7 +619,7 @@ export function CampusPhotoFeed({
                     src={photo.mediaUrl}
                     alt={photo.caption || photo.spotLabel}
                     referrerPolicy="no-referrer"
-                    className="w-full aspect-[4/3] object-cover bg-slate-100"
+                    className="w-full aspect-[4/3] object-cover bg-slate-100 dark:bg-slate-800"
                   />
                 ) : (
                   <EditorialArtwork
@@ -603,18 +631,20 @@ export function CampusPhotoFeed({
 
                 <div className="p-4 flex-1 flex flex-col justify-between gap-3">
                   {photo.caption ? (
-                    <p className="text-sm text-slate-700 leading-relaxed">{photo.caption}</p>
+                    <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+                      {photo.caption}
+                    </p>
                   ) : null}
 
-                  <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+                  <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800">
                     <div className="flex items-center gap-3">
                       <button
                         type="button"
                         onClick={() => onToggleLike(photo.id)}
                         className={`min-h-[36px] px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                           photo.likedByMe
-                            ? "text-rose-600 bg-rose-50"
-                            : "text-slate-600 hover:bg-slate-100"
+                            ? "text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/60"
+                            : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
                         }`}
                       >
                         <Heart
@@ -630,7 +660,7 @@ export function CampusPhotoFeed({
                         onClick={() =>
                           setOpenCommentsId((cur) => (cur === photo.id ? null : photo.id))
                         }
-                        className="min-h-[36px] px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+                        className="min-h-[36px] px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                       >
                         <MessageSquare size={15} aria-hidden="true" />
                         <span className="tabular-nums">{photo.comments.length}</span>
@@ -639,18 +669,25 @@ export function CampusPhotoFeed({
                   </div>
 
                   {commentsOpen ? (
-                    <div className="pt-2 border-t border-slate-100 space-y-2.5">
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
                       {photo.comments.length > 0 ? (
                         <ul className="space-y-1.5">
                           {photo.comments.map((c) => (
-                            <li key={c.id} className="text-xs text-slate-700 leading-relaxed">
-                              <strong className="text-slate-900">{c.author}</strong>{" "}
+                            <li
+                              key={c.id}
+                              className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed"
+                            >
+                              <strong className="text-slate-900 dark:text-slate-100">
+                                {c.author}
+                              </strong>{" "}
                               <span>{c.text}</span>
                             </li>
                           ))}
                         </ul>
                       ) : (
-                        <p className="text-xs text-slate-400">No replies yet.</p>
+                        <p className="text-xs text-slate-400 dark:text-slate-500">
+                          No replies yet.
+                        </p>
                       )}
                       <div className="flex items-center gap-2">
                         <input
@@ -664,7 +701,7 @@ export function CampusPhotoFeed({
                             }
                           }}
                           placeholder="Add an anonymous reply…"
-                          className="flex-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                          className="flex-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-blue-600 focus:outline-none"
                         />
                         <button
                           type="button"
@@ -757,8 +794,8 @@ export function CampusReelsFeed({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-slate-900">Campus Reels</h2>
-          <p className="text-sm text-slate-500">
+          <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">Campus Reels</h2>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
             Short clips &amp; animated photo reels from students near you.
           </p>
         </div>
@@ -773,10 +810,14 @@ export function CampusReelsFeed({
       </div>
 
       {!currentReel ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center">
-          <Film size={32} className="mx-auto text-slate-300 mb-3" aria-hidden="true" />
-          <p className="text-sm font-medium text-slate-800">No reels yet</p>
-          <p className="text-xs text-slate-500 mt-1">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center">
+          <Film
+            size={32}
+            className="mx-auto text-slate-300 dark:text-slate-600 mb-3"
+            aria-hidden="true"
+          />
+          <p className="text-sm font-medium text-slate-800 dark:text-slate-100">No reels yet</p>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             Create the first Campus Reel from a short video or photo stack.
           </p>
         </div>
@@ -784,7 +825,7 @@ export function CampusReelsFeed({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* Vertical 9:16 Stage */}
           <div className="lg:col-span-6 flex flex-col items-center">
-            <div className="relative w-full max-w-[380px] aspect-[9/16] rounded-3xl overflow-hidden bg-slate-950 shadow-lg border border-slate-200">
+            <div className="relative w-full max-w-[380px] aspect-[9/16] rounded-3xl overflow-hidden bg-slate-950 shadow-lg border border-slate-200 dark:border-slate-800">
               {currentReel.mediaUrl && currentReel.mediaMime?.startsWith("video/") ? (
                 <video
                   ref={videoRef}
@@ -920,18 +961,18 @@ export function CampusReelsFeed({
                   onClick={() =>
                     setActiveIndex((prev) => (prev - 1 + reels.length) % reels.length)
                   }
-                  className="min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                  className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
                 >
                   <ChevronLeft size={15} />
                   Previous
                 </button>
-                <span className="text-xs font-mono tabular-nums text-slate-500">
+                <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
                   {activeIndex + 1} / {reels.length}
                 </span>
                 <button
                   type="button"
                   onClick={() => setActiveIndex((prev) => (prev + 1) % reels.length)}
-                  className="min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                  className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
                 >
                   Next
                   <ChevronRight size={15} />
@@ -942,29 +983,33 @@ export function CampusReelsFeed({
 
           {/* Right column: Up Next queue + Live replies */}
           <div className="lg:col-span-6 space-y-4">
-            <div className="rounded-2xl border border-slate-200 bg-white p-4">
-              <h3 className="text-sm font-semibold text-slate-900 mb-3">Up Next Nearby</h3>
-              <div className="divide-y divide-slate-100">
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-3">
+                Up Next Nearby
+              </h3>
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 {reels.map((reel, index) => (
                   <button
                     key={reel.id}
                     type="button"
                     onClick={() => setActiveIndex(index)}
                     className={`w-full text-left py-2.5 px-2.5 rounded-xl flex items-center justify-between gap-3 transition-colors cursor-pointer ${
-                      index === activeIndex ? "bg-blue-50/80" : "hover:bg-slate-50"
+                      index === activeIndex
+                        ? "bg-blue-50/80 dark:bg-blue-950/50"
+                        : "hover:bg-slate-50 dark:hover:bg-slate-800/60"
                     }`}
                   >
                     <div className="min-w-0">
-                      <p className="text-sm font-medium text-slate-900 truncate">
+                      <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
                         {reel.spotLabel}
                       </p>
-                      <p className="text-xs text-slate-500 truncate mt-0.5">
+                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
                         {reel.author}
                         {reel.distance !== undefined ? ` · ${reel.distance}m` : ""} ·{" "}
                         {reel.likes} likes
                       </p>
                     </div>
-                    <span className="text-xs font-medium text-blue-600 shrink-0">
+                    <span className="text-xs font-medium text-blue-600 dark:text-blue-400 shrink-0">
                       {index === activeIndex ? "Playing" : "Watch"}
                     </span>
                   </button>
@@ -972,19 +1017,22 @@ export function CampusReelsFeed({
               </div>
             </div>
 
-            <div className="rounded-2xl border border-slate-200 bg-white p-4">
-              <h3 className="text-sm font-semibold text-slate-900 mb-3">
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-3">
                 Replies ({currentReel.comments.length})
               </h3>
               <div className="space-y-2 max-h-48 overflow-y-auto mb-3">
                 {currentReel.comments.length === 0 ? (
-                  <p className="text-xs text-slate-400">
+                  <p className="text-xs text-slate-400 dark:text-slate-500">
                     Drop the first reply on this campus reel.
                   </p>
                 ) : (
                   currentReel.comments.map((c) => (
-                    <div key={c.id} className="text-xs text-slate-700 leading-relaxed">
-                      <strong className="text-slate-900">{c.author}</strong>{" "}
+                    <div
+                      key={c.id}
+                      className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed"
+                    >
+                      <strong className="text-slate-900 dark:text-slate-100">{c.author}</strong>{" "}
                       <span>{c.text}</span>
                     </div>
                   ))
@@ -1002,7 +1050,7 @@ export function CampusReelsFeed({
                     }
                   }}
                   placeholder="Write an anonymous comment…"
-                  className="flex-1 min-h-[40px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900 focus:bg-white focus:border-blue-600 focus:outline-none"
+                  className="flex-1 min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:bg-white dark:focus:bg-slate-900 focus:border-blue-600 focus:outline-none"
                 />
                 <button
                   type="button"

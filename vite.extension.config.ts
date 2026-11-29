@@ -1,6 +1,25 @@
 import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
 import path from "node:path";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
+
+const VIRTUAL_PWA_ID = "\0virtual:pwa-register";
+
+function extensionPwaShimPlugin(): Plugin {
+  return {
+    name: "extension-pwa-register-shim",
+    resolveId(id) {
+      if (id === "virtual:pwa-register") return VIRTUAL_PWA_ID;
+      return null;
+    },
+    load(id) {
+      if (id === VIRTUAL_PWA_ID) {
+        return "export function registerSW() { return () => {}; }";
+      }
+      return null;
+    },
+  };
+}
 
 /**
  * Vite config for building the React app into extension/dist/
@@ -13,7 +32,7 @@ import { defineConfig } from "vite";
  * - Chunks rolled into a single file to avoid dynamic import issues in MV3
  */
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwindcss(), extensionPwaShimPlugin()],
   base: "./",
   resolve: {
     alias: {

@@ -1,13 +1,26 @@
-export type VibeOption =
-  | "Open to chat"
-  | "Coffee break"
+export type ActivityMoodTag =
+  | "Free to talk"
   | "Studying"
+  | "Looking for lunch"
+  | "Coffee break"
+  | "Chilling"
+  | "Gym / Walk"
   | "Exploring"
-  | "Jamming"
+  | "Jamming";
+
+export type VibeOption =
+  | ActivityMoodTag
+  | "Open to chat"
   | "";
 
 export type GenderOption = "male" | "female" | "prefer_not_to_say";
 export type PublicGender = "male" | "female";
+
+export interface DailyStreakState {
+  currentStreak: number;
+  longestStreak: number;
+  lastActiveDate: string;
+}
 
 export interface NearbyUser {
   username: string;
@@ -15,6 +28,8 @@ export interface NearbyUser {
   distance: number;
   isAnonymous?: boolean;
   vibe?: string;
+  activityTags?: string[];
+  dailyStreak?: number;
   gender?: PublicGender;
   fullName?: string;
   instagram?: string;
@@ -30,6 +45,8 @@ export interface FavoriteUser {
   bio: string;
   isAnonymous?: boolean;
   vibe?: string;
+  activityTags?: string[];
+  dailyStreak?: number;
   fullName?: string;
   instagram?: string;
   facebook?: string;
@@ -52,6 +69,8 @@ export interface UpdateLocationData {
   isVisible: boolean;
   isAnonymous?: boolean;
   vibe?: string;
+  activityTags?: string[];
+  dailyStreak?: number;
   gender?: GenderOption;
 }
 
@@ -163,4 +182,9 @@ export interface CampusMediaItem {
   likedByMe?: boolean;
   comments: MediaComment[];
   createdAt: string;
+}
+
+export interface BlockedPeer {
+  username: string;
+  blockedAt: string;
 }

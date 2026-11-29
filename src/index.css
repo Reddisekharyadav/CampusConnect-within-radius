@@ -1,12 +1,20 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 :root {
   font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI",
     Helvetica, Arial, sans-serif;
+  color-scheme: light;
   color: #0f172a;
   background-color: #f6f8fc;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+html.dark {
+  color-scheme: dark;
+  color: #f1f5f9;
+  background-color: #020617;
 }
 
 .font-mono {
@@ -18,6 +26,12 @@ body {
   margin: 0;
   background-color: #f6f8fc;
   color: #0f172a;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+html.dark body {
+  background-color: #020617;
+  color: #f1f5f9;
 }
 
 /* ─── Range Slider ───────────────────────────────────────────────── */
@@ -31,6 +45,10 @@ input[type="range"] {
   cursor: pointer;
 }
 
+html.dark input[type="range"] {
+  background: #1e293b;
+}
+
 input[type="range"]::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
@@ -42,6 +60,11 @@ input[type="range"]::-webkit-slider-thumb {
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.2);
 }
 
+html.dark input[type="range"]::-webkit-slider-thumb {
+  background: #3b82f6;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.3);
+}
+
 input[type="range"]::-moz-range-thumb {
   width: 18px;
   height: 18px;
@@ -50,6 +73,11 @@ input[type="range"]::-moz-range-thumb {
   border: none;
   cursor: pointer;
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.2);
+}
+
+html.dark input[type="range"]::-moz-range-thumb {
+  background: #3b82f6;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.3);
 }
 
 /* ─── Leaflet Map Custom Markers & Popups ────────────────────────── */
@@ -94,6 +122,12 @@ input[type="range"]::-moz-range-thumb {
   transition: transform 0.15s ease;
 }
 
+html.dark .cr-user-pin {
+  background: #0f172a;
+  color: #93c5fd;
+  border-color: #3b82f6;
+}
+
 .cr-user-pin:hover {
   transform: scale(1.08);
 }
@@ -102,6 +136,12 @@ input[type="range"]::-moz-range-thumb {
   background: #0f172a;
   color: #ffffff;
   border-color: #ffffff;
+}
+
+html.dark .cr-user-pin-anon {
+  background: #1e293b;
+  color: #f8fafc;
+  border-color: #94a3b8;
 }
 
 .cr-media-pin {
@@ -117,6 +157,11 @@ input[type="range"]::-moz-range-thumb {
   align-items: center;
   justify-content: center;
   box-shadow: 0 3px 8px rgba(15, 23, 42, 0.2);
+}
+
+html.dark .cr-media-pin {
+  background: #0f172a;
+  color: #fbbf24;
 }
 
 .cr-media-pin-reel {
@@ -165,6 +210,30 @@ input[type="range"]::-moz-range-thumb {
   line-height: 1.4;
 }
 
+.cr-map-popup-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 6px 0;
+}
+
+.cr-map-popup-chip {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+}
+
+.cr-map-popup-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
 .cr-map-popup-btn {
   margin-top: 4px;
   border: none;
@@ -177,8 +246,99 @@ input[type="range"]::-moz-range-thumb {
   cursor: pointer;
 }
 
+.cr-map-popup-actions .cr-map-popup-btn {
+  margin-top: 0;
+  flex: 1;
+}
+
 .cr-map-popup-btn:hover {
   background: #1d4ed8;
+}
+
+.cr-map-popup-btn-danger {
+  border: 1px solid #fecdd3;
+  border-radius: 8px;
+  background: #fff1f2;
+  color: #be123c;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 9px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.cr-map-popup-btn-danger:hover {
+  background: #ffe4e6;
+}
+
+/* Dark mode Leaflet controls & popups */
+html.dark .leaflet-popup-content-wrapper,
+html.dark .leaflet-popup-tip {
+  background: #0f172a;
+  color: #f1f5f9;
+  box-shadow: 0 10px 25px rgba(2, 6, 23, 0.6);
+}
+
+html.dark .leaflet-container a.leaflet-popup-close-button {
+  color: #94a3b8;
+}
+
+html.dark .leaflet-container a.leaflet-popup-close-button:hover {
+  color: #f8fafc;
+}
+
+html.dark .cr-map-popup strong {
+  color: #f8fafc;
+}
+
+html.dark .cr-map-popup-meta {
+  color: #94a3b8;
+}
+
+html.dark .cr-map-popup-bio {
+  color: #cbd5e1;
+}
+
+html.dark .cr-map-popup-chip {
+  background: rgba(30, 58, 138, 0.45);
+  color: #93c5fd;
+  border-color: rgba(59, 130, 246, 0.4);
+}
+
+html.dark .cr-map-popup-btn-danger {
+  border-color: rgba(159, 18, 57, 0.7);
+  background: rgba(136, 19, 55, 0.35);
+  color: #fda4af;
+}
+
+html.dark .cr-map-popup-btn-danger:hover {
+  background: rgba(136, 19, 55, 0.55);
+}
+
+html.dark .leaflet-bar a,
+html.dark .leaflet-control-layers {
+  background-color: #0f172a;
+  color: #e2e8f0;
+  border-color: #334155;
+}
+
+html.dark .leaflet-bar a:hover {
+  background-color: #1e293b;
+  color: #ffffff;
+}
+
+html.dark .leaflet-control-attribution {
+  background: rgba(15, 23, 42, 0.82);
+  color: #94a3b8;
+}
+
+html.dark .leaflet-control-attribution a {
+  color: #60a5fa;
+}
+
+/* Subtle dark-mode dim on bright OSM street tiles for comfortable night viewing */
+html.dark .cr-map-osm-dark .leaflet-tile-pane {
+  filter: brightness(0.78) contrast(1.06) saturate(0.85);
 }
 
 /* ─── Reels Smooth Ken Burns Motion ──────────────────────────────── */

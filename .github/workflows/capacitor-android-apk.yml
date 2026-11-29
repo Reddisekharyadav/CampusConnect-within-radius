@@ -1,0 +1,138 @@
+name: Build PWA Android APK (Capacitor)
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      api_base_url:
+        description: "Optional backend API base URL baked into the PWA (e.g. https://your-app.run.app/api)"
+        required: false
+        default: ""
+      build_type:
+        description: "APK build type"
+        required: true
+        type: choice
+        default: debug
+        options:
+          - debug
+          - release
+
+permissions:
+  contents: read
+
+jobs:
+  build-capacitor-apk:
+    name: Build Capacitor Android APK from PWA
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+
+      - name: Set up Java 21 (Temurin) for Capacitor Android / Gradle
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install project dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: TypeScript lint check
+        run: npm run lint
+
+      - name: Run Vitest test suite
+        run: npm test
+
+      - name: Build production PWA bundle (dist/)
+        env:
+          VITE_API_BASE_URL: ${{ inputs.api_base_url || vars.VITE_API_BASE_URL || '' }}
+        run: npm run build
+
+      - name: Install Capacitor CLI and Android platform
+        run: npm install --no-save --no-audit --no-fund @capacitor/core@^7 @capacitor/cli@^7 @capacitor/android@^7
+
+      - name: Generate Android native project and configure permissions
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            let xml = fs.readFileSync(manifestPath, "utf8");
+            const perms = [
+              "android.permission.INTERNET",
+              "android.permission.ACCESS_COARSE_LOCATION",
+              "android.permission.ACCESS_FINE_LOCATION",
+              "android.permission.POST_NOTIFICATIONS",
+            ];
+            const missing = perms
+              .filter((p) => !xml.includes(p))
+              .map((p) => `    <uses-permission android:name="${p}" />`)
+              .join("\n");
+            if (missing) {
+              xml = xml.replace("</manifest>", `${missing}\n</manifest>`);
+              fs.writeFileSync(manifestPath, xml, "utf8");
+            }
+          '
+          npx cap sync android
+
+      - name: Build installable debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          mkdir -p ../apk-output
+          cp app/build/outputs/apk/debug/app-debug.apk ../apk-output/campusradius-pwa-debug.apk
+
+      - name: Build release APK (when build_type=release or keystore secret is set)
+        env:
+          BUILD_TYPE: ${{ inputs.build_type || 'debug' }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ "$BUILD_TYPE" != "release" ] && [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "Skipping release APK (build_type=$BUILD_TYPE and no ANDROID_KEYSTORE_BASE64 configured)."
+            exit 0
+          fi
+          cd android
+          ./gradlew assembleRelease --no-daemon
+          UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > release-keystore.jks
+            BUILD_TOOLS=$(ls -d "${ANDROID_HOME}/build-tools/"* | sort -V | tail -n 1)
+            "$BUILD_TOOLS/zipalign" -v -p 4 "$UNSIGNED_APK" app-release-aligned.apk
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks release-keystore.jks \
+              --ks-pass "env:ANDROID_KEYSTORE_PASSWORD" \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --key-pass "env:ANDROID_KEY_PASSWORD" \
+              --out ../apk-output/campusradius-pwa-release-signed.apk \
+              app-release-aligned.apk
+            rm -f release-keystore.jks app-release-aligned.apk
+          else
+            cp "$UNSIGNED_APK" ../apk-output/campusradius-pwa-release-unsigned.apk
+          fi
+
+      - name: Verify APK output
+        run: |
+          ls -lh apk-output/
+          test -f apk-output/campusradius-pwa-debug.apk
+
+      - name: Upload Capacitor Android APK artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: campusradius-pwa-capacitor-apk
+          path: apk-output/*.apk
+          if-no-files-found: error
+          retention-days: 14

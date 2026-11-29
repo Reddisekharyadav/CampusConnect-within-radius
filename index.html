@@ -22,6 +22,26 @@
       rel="stylesheet"
     />
     <title>CampusRadius — Nearby Campus Discovery</title>
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem("campusradius_theme");
+          var prefersDark =
+            window.matchMedia &&
+            window.matchMedia("(prefers-color-scheme: dark)").matches;
+          var isDark = stored === "dark" || (stored !== "light" && prefersDark);
+          if (isDark) {
+            document.documentElement.classList.add("dark");
+            document.documentElement.dataset.theme = "dark";
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute("content", "#0f172a");
+          } else {
+            document.documentElement.classList.remove("dark");
+            document.documentElement.dataset.theme = "light";
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

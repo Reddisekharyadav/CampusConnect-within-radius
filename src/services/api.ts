@@ -1,6 +1,7 @@
 import axios from "axios";
 import type {
   AppNotification,
+  BlockedPeer,
   CampusMediaItem,
   ChatRequestData,
   ChatResponseData,
@@ -95,7 +96,61 @@ export const updateLocation = async (data: UpdateLocationData) => {
 export const fetchNearbyUsers = async (data: NearbyQueryData): Promise<NearbyUser[]> => {
   const response = await API.post<NearbyUser[]>("/nearby", data, {
     baseURL: getApiBaseUrl(),
+    headers: data.username ? authHeaders(data.username) : {},
   });
+  return response.data;
+};
+
+export const fetchBlockedUsers = async (me: string): Promise<BlockedPeer[]> => {
+  if (!getSessionToken(me)) {
+    await ensureSessionToken(me);
+  }
+  const response = await API.get<{ blocked: BlockedPeer[] }>(
+    `/blocks/${encodeURIComponent(me)}`,
+    {
+      baseURL: getApiBaseUrl(),
+      headers: authHeaders(me),
+    }
+  );
+  return response.data.blocked ?? [];
+};
+
+export const blockPeer = async (
+  me: string,
+  target: string
+): Promise<{ success: boolean; blocked: BlockedPeer; blockedUsers: BlockedPeer[] }> => {
+  if (!getSessionToken(me)) {
+    await ensureSessionToken(me);
+  }
+  const response = await API.post<{
+    success: boolean;
+    blocked: BlockedPeer;
+    blockedUsers: BlockedPeer[];
+  }>(
+    "/blocks",
+    { username: me, target },
+    {
+      baseURL: getApiBaseUrl(),
+      headers: authHeaders(me),
+    }
+  );
+  return response.data;
+};
+
+export const unblockPeer = async (
+  me: string,
+  target: string
+): Promise<{ success: boolean; blockedUsers: BlockedPeer[] }> => {
+  if (!getSessionToken(me)) {
+    await ensureSessionToken(me);
+  }
+  const response = await API.delete<{ success: boolean; blockedUsers: BlockedPeer[] }>(
+    `/blocks/${encodeURIComponent(me)}/${encodeURIComponent(target)}`,
+    {
+      baseURL: getApiBaseUrl(),
+      headers: authHeaders(me),
+    }
+  );
   return response.data;
 };
 
@@ -145,10 +200,13 @@ export const fetchLoungeMessages = async (params: {
   latitude: number;
   longitude: number;
   radius: number;
+  viewer?: string;
 }): Promise<LoungeMessage[]> => {
+  const { viewer, ...query } = params;
   const response = await API.get<LoungeMessage[]>("/lounge-messages", {
     baseURL: getApiBaseUrl(),
-    params,
+    params: query,
+    headers: viewer ? authHeaders(viewer) : {},
   });
   return response.data;
 };
@@ -259,6 +317,7 @@ export const fetchCampusMedia = async (params: {
   const response = await API.get<CampusMediaItem[]>("/media", {
     baseURL: getApiBaseUrl(),
     params,
+    headers: params.viewer ? authHeaders(params.viewer) : {},
   });
   return response.data;
 };

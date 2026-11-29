@@ -1,16 +1,28 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import {
   ChevronDown,
   ChevronUp,
   Crosshair,
+  Eye,
+  EyeOff,
   Layers,
   Loader2,
   MapPin,
   Search,
+  SlidersHorizontal,
   X,
 } from "lucide-react";
+import {
+  countHiddenMapFilters,
+  DEFAULT_MAP_FILTERS,
+  filterMapMediaItems,
+  filterMapNearbyUsers,
+  loadMapFilters,
+  saveMapFilters,
+  type MapEntityFilters,
+} from "../utils/mapFilters";
 import type { CampusMediaItem, Coordinates, NearbyUser } from "../types";
 
 interface NominatimResult {
@@ -56,6 +68,7 @@ interface CampusMapProps {
   isDemoMode: boolean;
   onMoveDemoCoords?: (next: Coordinates) => void;
   onOpenChatWithUser: (user: NearbyUser) => void;
+  onBlockUser?: (user: NearbyUser) => void;
   onOpenMediaItem?: (item: CampusMediaItem) => void;
 }
 
@@ -67,6 +80,7 @@ export function CampusMap({
   isDemoMode,
   onMoveDemoCoords,
   onOpenChatWithUser,
+  onBlockUser,
   onOpenMediaItem,
 }: Readonly<CampusMapProps>) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -78,7 +92,9 @@ export function CampusMap({
   const searchMarkerRef = useRef<L.Marker | null>(null);
   const searchAbortRef = useRef<AbortController | null>(null);
   const [mapStyle, setMapStyle] = useState<MapStyle>("osm");
-  const [legendOpen, setLegendOpen] = useState(true);
+  const [legendOpen, setLegendOpen] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [entityFilters, setEntityFilters] = useState<MapEntityFilters>(() => loadMapFilters());
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<NominatimResult[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
@@ -86,14 +102,68 @@ export function CampusMap({
   const [searchOpen, setSearchOpen] = useState(false);
   const [hasSearchPin, setHasSearchPin] = useState(false);
 
+  const toggleEntityFilter = (key: keyof MapEntityFilters) => {
+    setEntityFilters((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      saveMapFilters(next);
+      return next;
+    });
+  };
+
+  const applyEntityFilters = (next: MapEntityFilters) => {
+    setEntityFilters(next);
+    saveMapFilters(next);
+  };
+
+  const filteredMapUsers = useMemo(
+    () => filterMapNearbyUsers(nearbyUsers, entityFilters),
+    [nearbyUsers, entityFilters]
+  );
+
+  const filteredMapMedia = useMemo(
+    () => filterMapMediaItems(mediaItems, entityFilters),
+    [mediaItems, entityFilters]
+  );
+
+  const entityCounts = useMemo(() => {
+    let namedUsers = 0;
+    let anonymousUsers = 0;
+    for (const user of nearbyUsers) {
+      if (typeof user.latitude !== "number" || typeof user.longitude !== "number") continue;
+      if (user.isAnonymous) {
+        anonymousUsers += 1;
+      } else {
+        namedUsers += 1;
+      }
+    }
+    let photos = 0;
+    let reels = 0;
+    for (const item of mediaItems) {
+      if (typeof item.latitude !== "number" || typeof item.longitude !== "number") continue;
+      if (item.kind === "reel") {
+        reels += 1;
+      } else {
+        photos += 1;
+      }
+    }
+    return { namedUsers, anonymousUsers, photos, reels };
+  }, [nearbyUsers, mediaItems]);
+
+  const hiddenFilterCount = useMemo(
+    () => countHiddenMapFilters(entityFilters),
+    [entityFilters]
+  );
+
   // Keep latest callbacks in refs so map click handlers never go stale
   const onMoveRef = useRef(onMoveDemoCoords);
   const isDemoRef = useRef(isDemoMode);
   const onChatRef = useRef(onOpenChatWithUser);
+  const onBlockRef = useRef(onBlockUser);
   const onMediaRef = useRef(onOpenMediaItem);
   onMoveRef.current = onMoveDemoCoords;
   isDemoRef.current = isDemoMode;
   onChatRef.current = onOpenChatWithUser;
+  onBlockRef.current = onBlockUser;
   onMediaRef.current = onOpenMediaItem;
 
   // Initialize Leaflet map once
@@ -218,7 +288,7 @@ export function CampusMap({
     });
   }, [mapStyle]);
 
-  // Update center marker and radius circle smoothly
+  // Update center marker and radius circle smoothly (and toggle radius ring visibility)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !selfMarkerRef.current || !circleRef.current) return;
@@ -226,15 +296,22 @@ export function CampusMap({
     selfMarkerRef.current.setLatLng(latLng);
     circleRef.current.setLatLng(latLng);
     circleRef.current.setRadius(radius);
-  }, [coords.latitude, coords.longitude, radius]);
+    if (entityFilters.radiusRing) {
+      if (!map.hasLayer(circleRef.current)) {
+        circleRef.current.addTo(map);
+      }
+    } else if (map.hasLayer(circleRef.current)) {
+      map.removeLayer(circleRef.current);
+    }
+  }, [coords.latitude, coords.longitude, radius, entityFilters.radiusRing]);
 
-  // Render nearby user pins and media drop pins using safe DOM nodes
+  // Render filtered nearby user pins and media drop pins using safe DOM nodes
   useEffect(() => {
     const layer = markersLayerRef.current;
     if (!layer) return;
     layer.clearLayers();
 
-    for (const user of nearbyUsers) {
+    for (const user of filteredMapUsers) {
       if (typeof user.latitude !== "number" || typeof user.longitude !== "number") continue;
 
       const labelText = (user.fullName || user.username).slice(0, 2).toUpperCase();
@@ -264,14 +341,32 @@ export function CampusMap({
           : user.gender === "female"
           ? "♀ Female"
           : "";
+      const tags =
+        Array.isArray(user.activityTags) && user.activityTags.length > 0
+          ? user.activityTags
+          : user.vibe
+          ? [user.vibe]
+          : [];
       meta.textContent = [
         `${user.distance}m away`,
         genderLabel,
-        user.isAnonymous ? "Anonymous" : user.vibe || "",
+        user.isAnonymous ? "Anonymous" : "",
       ]
         .filter(Boolean)
         .join(" · ");
       popupRoot.appendChild(meta);
+
+      if (tags.length > 0) {
+        const tagRow = document.createElement("div");
+        tagRow.className = "cr-map-popup-tags";
+        for (const tag of tags.slice(0, 3)) {
+          const chip = document.createElement("span");
+          chip.className = "cr-map-popup-chip";
+          chip.textContent = tag;
+          tagRow.appendChild(chip);
+        }
+        popupRoot.appendChild(tagRow);
+      }
 
       if (!user.isAnonymous && user.bio) {
         const bioEl = document.createElement("p");
@@ -280,6 +375,9 @@ export function CampusMap({
         popupRoot.appendChild(bioEl);
       }
 
+      const actionsRow = document.createElement("div");
+      actionsRow.className = "cr-map-popup-actions";
+
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "cr-map-popup-btn";
@@ -287,14 +385,31 @@ export function CampusMap({
       btn.addEventListener("click", () => {
         onChatRef.current(user);
       });
-      popupRoot.appendChild(btn);
+      actionsRow.appendChild(btn);
+
+      if (onBlockRef.current) {
+        const blockBtn = document.createElement("button");
+        blockBtn.type = "button";
+        blockBtn.className = "cr-map-popup-btn-danger";
+        blockBtn.textContent = "Block";
+        blockBtn.setAttribute(
+          "aria-label",
+          `Block ${user.isAnonymous ? user.username : user.fullName || user.username}`
+        );
+        blockBtn.addEventListener("click", () => {
+          onBlockRef.current?.(user);
+        });
+        actionsRow.appendChild(blockBtn);
+      }
+
+      popupRoot.appendChild(actionsRow);
 
       L.marker([user.latitude, user.longitude], { icon })
-        .bindPopup(popupRoot, { maxWidth: 230 })
+        .bindPopup(popupRoot, { maxWidth: 245 })
         .addTo(layer);
     }
 
-    for (const item of mediaItems.slice(0, 12)) {
+    for (const item of filteredMapMedia.slice(0, 12)) {
       if (typeof item.latitude !== "number" || typeof item.longitude !== "number") continue;
 
       const pinEl = document.createElement("div");
@@ -343,7 +458,7 @@ export function CampusMap({
         .bindPopup(popupRoot, { maxWidth: 230 })
         .addTo(layer);
     }
-  }, [nearbyUsers, mediaItems]);
+  }, [filteredMapUsers, filteredMapMedia]);
 
   const handleRecenter = () => {
     const map = mapRef.current;
@@ -519,15 +634,15 @@ export function CampusMap({
   };
 
   return (
-    <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-white">
+    <div className="relative overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
       {/* Top map controls bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5 bg-white">
-        <div className="flex items-center gap-2 text-xs text-slate-600">
-          <MapPin size={14} className="text-blue-600 shrink-0" aria-hidden="true" />
-          <span className="font-mono tabular-nums text-slate-800">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 px-4 py-2.5 bg-white dark:bg-slate-900">
+        <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+          <MapPin size={14} className="text-blue-600 dark:text-blue-400 shrink-0" aria-hidden="true" />
+          <span className="font-mono tabular-nums text-slate-800 dark:text-slate-200">
             {coords.latitude.toFixed(5)}, {coords.longitude.toFixed(5)}
           </span>
-          <span aria-hidden="true" className="text-slate-300">
+          <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
             ·
           </span>
           <span>{radius}m radius</span>
@@ -535,7 +650,7 @@ export function CampusMap({
 
         <div className="flex items-center gap-2">
           <div
-            className="inline-flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5"
+            className="inline-flex items-center gap-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5"
             role="group"
             aria-label="Map style"
           >
@@ -546,8 +661,8 @@ export function CampusMap({
                 onClick={() => setMapStyle(styleKey)}
                 className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   mapStyle === styleKey
-                    ? "bg-white text-slate-900 shadow-xs"
-                    : "text-slate-600 hover:text-slate-900"
+                    ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs"
+                    : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
                 }`}
               >
                 {TILE_LAYERS[styleKey].label}
@@ -558,7 +673,7 @@ export function CampusMap({
           <button
             type="button"
             onClick={handleRecenter}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer"
             title="Recenter on your location"
           >
             <Crosshair size={14} aria-hidden="true" />
@@ -568,7 +683,7 @@ export function CampusMap({
       </div>
 
       {/* Interactive Leaflet canvas + floating search bar + floating pin legend */}
-      <div className="relative">
+      <div className={`relative ${mapStyle === "osm" ? "cr-map-osm-dark" : ""}`}>
         <div
           ref={containerRef}
           className="w-full h-[340px] lg:h-[520px] z-0"
@@ -577,7 +692,7 @@ export function CampusMap({
 
         {/* Floating Nominatim OpenStreetMap location search */}
         <div
-          className="absolute top-3 left-3 right-16 sm:right-auto sm:w-80 z-[400]"
+          className="absolute top-3 left-3 right-16 sm:right-auto sm:w-80 z-[410]"
           onClick={(e) => e.stopPropagation()}
           onDoubleClick={(e) => e.stopPropagation()}
           onMouseDown={(e) => e.stopPropagation()}
@@ -585,7 +700,7 @@ export function CampusMap({
         >
           <form
             onSubmit={handleSearchSubmit}
-            className="flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/95 backdrop-blur-md px-2.5 py-1.5 shadow-md focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/20"
+            className="flex items-center gap-1.5 rounded-xl border border-slate-200/90 dark:border-slate-700/90 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md px-2.5 py-1.5 shadow-md focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/20"
             role="search"
             aria-label="Search campus locations"
           >
@@ -608,14 +723,14 @@ export function CampusMap({
               }}
               placeholder="Jump to campus spot or address..."
               aria-label="Search campus or map location"
-              className="w-full min-w-0 bg-transparent text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none"
+              className="w-full min-w-0 bg-transparent text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
             />
             {searchQuery || hasSearchPin ? (
               <button
                 type="button"
                 onClick={clearSearch}
                 aria-label="Clear location search"
-                className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
+                className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
               >
                 <X size={13} aria-hidden="true" />
               </button>
@@ -634,11 +749,16 @@ export function CampusMap({
           </form>
 
           {searchOpen && (searchResults.length > 0 || searchError) ? (
-            <div className="mt-1.5 overflow-hidden rounded-xl border border-slate-200/90 bg-white/98 backdrop-blur-md shadow-lg">
+            <div className="mt-1.5 overflow-hidden rounded-xl border border-slate-200/90 dark:border-slate-700/90 bg-white/98 dark:bg-slate-900/98 backdrop-blur-md shadow-lg">
               {searchError ? (
-                <p className="px-3 py-2.5 text-xs text-slate-600">{searchError}</p>
+                <p className="px-3 py-2.5 text-xs text-slate-600 dark:text-slate-300">
+                  {searchError}
+                </p>
               ) : (
-                <ul className="max-h-56 overflow-y-auto divide-y divide-slate-100" role="listbox">
+                <ul
+                  className="max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800"
+                  role="listbox"
+                >
                   {searchResults.map((result) => {
                     const parts = result.display_name.split(",");
                     const primary = result.name?.trim() || parts[0]?.trim() || result.display_name;
@@ -648,19 +768,19 @@ export function CampusMap({
                         <button
                           type="button"
                           onClick={() => handleSelectSearchResult(result)}
-                          className="w-full flex items-start gap-2 px-3 py-2 text-left hover:bg-blue-50/70 transition-colors cursor-pointer"
+                          className="w-full flex items-start gap-2 px-3 py-2 text-left hover:bg-blue-50/70 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                         >
                           <MapPin
                             size={13}
-                            className="text-emerald-600 mt-0.5 shrink-0"
+                            className="text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0"
                             aria-hidden="true"
                           />
                           <div className="min-w-0">
-                            <div className="text-xs font-semibold text-slate-900 truncate">
+                            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                               {primary}
                             </div>
                             {secondary ? (
-                              <div className="text-[11px] text-slate-500 truncate">
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                                 {secondary}
                               </div>
                             ) : null}
@@ -675,26 +795,257 @@ export function CampusMap({
           ) : null}
         </div>
 
+        {/* Floating Map Entity Filter Overlay */}
+        <div
+          className="absolute top-[56px] left-3 z-[405]"
+          onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          onWheel={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            data-map-filter-trigger="true"
+            onClick={() => setFilterOpen((open) => !open)}
+            aria-expanded={filterOpen}
+            aria-controls="campus-map-filter-panel"
+            className={`min-h-[36px] px-3 py-1.5 rounded-xl border backdrop-blur-md shadow-md text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+              filterOpen || hiddenFilterCount > 0
+                ? "border-blue-500/80 bg-blue-600 text-white hover:bg-blue-700"
+                : "border-slate-200/90 dark:border-slate-700/90 bg-white/95 dark:bg-slate-900/95 text-slate-800 dark:text-slate-100 hover:bg-white dark:hover:bg-slate-800"
+            }`}
+          >
+            <SlidersHorizontal size={13} aria-hidden="true" />
+            <span>Map Filters</span>
+            {hiddenFilterCount > 0 ? (
+              <span className="font-mono tabular-nums text-[11px] opacity-90">
+                · {hiddenFilterCount} hidden
+              </span>
+            ) : null}
+          </button>
+
+          {filterOpen ? (
+            <section
+              id="campus-map-filter-panel"
+              aria-label="Map entity visibility filters"
+              className="mt-1.5 w-64 max-w-[calc(100vw-2rem)] max-h-[235px] lg:max-h-[410px] flex flex-col rounded-xl border border-slate-200/90 dark:border-slate-700/90 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-xl overflow-hidden text-xs"
+            >
+              <div className="flex items-center justify-between gap-2 px-3 py-2.5 border-b border-slate-100 dark:border-slate-800 shrink-0">
+                <div>
+                  <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    Visible on map
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Toggle layers to reduce clutter
+                  </p>
+                </div>
+                <div className="flex items-center gap-1">
+                  {hiddenFilterCount > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => applyEntityFilters({ ...DEFAULT_MAP_FILTERS })}
+                      className="px-2 py-1 rounded-md text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/60 cursor-pointer"
+                    >
+                      Show all
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => setFilterOpen(false)}
+                    aria-label="Close map filters"
+                    className="w-7 h-7 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+                  >
+                    <X size={14} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-1.5 space-y-0.5 overflow-y-auto min-h-0 flex-1">
+                {[
+                  {
+                    key: "namedUsers" as const,
+                    label: "Profile Users",
+                    countLabel: String(entityCounts.namedUsers),
+                    swatch: (
+                      <span
+                        aria-hidden="true"
+                        className="w-4 h-4 rounded-[5px] bg-white dark:bg-slate-900 border-2 border-blue-600 shrink-0"
+                      />
+                    ),
+                  },
+                  {
+                    key: "anonymousUsers" as const,
+                    label: "Anonymous Users",
+                    countLabel: String(entityCounts.anonymousUsers),
+                    swatch: (
+                      <span
+                        aria-hidden="true"
+                        className="w-4 h-4 rounded-[5px] bg-slate-900 dark:bg-slate-700 text-white text-[9px] font-bold flex items-center justify-center shrink-0"
+                      >
+                        ?
+                      </span>
+                    ),
+                  },
+                  {
+                    key: "photos" as const,
+                    label: "Campus Photos",
+                    countLabel: String(entityCounts.photos),
+                    swatch: (
+                      <span
+                        aria-hidden="true"
+                        className="w-4 h-4 rounded-full bg-white dark:bg-slate-900 border-2 border-amber-500 text-slate-900 dark:text-amber-400 text-[9px] font-bold flex items-center justify-center shrink-0"
+                      >
+                        ◎
+                      </span>
+                    ),
+                  },
+                  {
+                    key: "reels" as const,
+                    label: "Media Reels",
+                    countLabel: String(entityCounts.reels),
+                    swatch: (
+                      <span
+                        aria-hidden="true"
+                        className="w-4 h-4 rounded-full bg-amber-500 text-white text-[8px] font-bold flex items-center justify-center shrink-0"
+                      >
+                        ▶
+                      </span>
+                    ),
+                  },
+                  {
+                    key: "radiusRing" as const,
+                    label: "Radius Ring",
+                    countLabel: `${radius}m`,
+                    swatch: (
+                      <span
+                        aria-hidden="true"
+                        className="w-4 h-4 rounded-full border-2 border-blue-500 bg-blue-500/15 shrink-0"
+                      />
+                    ),
+                  },
+                ].map((item) => {
+                  const enabled = entityFilters[item.key];
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      role="switch"
+                      aria-checked={enabled}
+                      data-map-filter-toggle={item.key}
+                      onClick={() => toggleEntityFilter(item.key)}
+                      className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                        enabled
+                          ? "hover:bg-slate-100/80 dark:hover:bg-slate-800/80 text-slate-900 dark:text-slate-100"
+                          : "bg-slate-50/80 dark:bg-slate-950/60 hover:bg-slate-100 dark:hover:bg-slate-800/70 text-slate-400 dark:text-slate-500"
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span className={enabled ? "opacity-100" : "opacity-40"}>
+                          {item.swatch}
+                        </span>
+                        <span
+                          className={`font-medium truncate ${
+                            enabled ? "" : "line-through"
+                          }`}
+                        >
+                          {item.label}
+                        </span>
+                        <span className="text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500 shrink-0">
+                          {item.countLabel}
+                        </span>
+                      </span>
+
+                      <span className="inline-flex items-center gap-1.5 shrink-0">
+                        {enabled ? (
+                          <Eye
+                            size={13}
+                            className="text-blue-600 dark:text-blue-400"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <EyeOff
+                            size={13}
+                            className="text-slate-400 dark:text-slate-500"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span
+                          aria-hidden="true"
+                          className={`w-7 h-4 rounded-full p-0.5 flex items-center transition-colors ${
+                            enabled
+                              ? "bg-blue-600 justify-end"
+                              : "bg-slate-300 dark:bg-slate-700 justify-start"
+                          }`}
+                        >
+                          <span className="w-3 h-3 rounded-full bg-white shadow-xs" />
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="border-t border-slate-100 dark:border-slate-800 px-2.5 py-2 bg-slate-50/70 dark:bg-slate-950/50 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    applyEntityFilters({
+                      namedUsers: true,
+                      anonymousUsers: true,
+                      photos: false,
+                      reels: false,
+                      radiusRing: entityFilters.radiusRing,
+                    })
+                  }
+                  className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                >
+                  People only
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyEntityFilters({ ...DEFAULT_MAP_FILTERS })}
+                  disabled={hiddenFilterCount === 0}
+                  className="px-2.5 py-1 rounded-md text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                >
+                  Reset
+                </button>
+              </div>
+            </section>
+          ) : null}
+        </div>
+
         <aside
           aria-label="Map pin legend"
-          className="absolute bottom-3 left-3 z-[400] max-w-[210px] rounded-xl border border-slate-200/90 bg-white/95 backdrop-blur-md shadow-md text-xs text-slate-700"
+          onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          onWheel={(e) => e.stopPropagation()}
+          className="absolute bottom-3 left-3 z-[400] max-w-[220px] rounded-xl border border-slate-200/90 dark:border-slate-700/90 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-md text-xs text-slate-700 dark:text-slate-200"
         >
           <button
             type="button"
             onClick={() => setLegendOpen((open) => !open)}
             aria-expanded={legendOpen}
-            className="w-full flex items-center justify-between gap-3 px-3 py-2 font-semibold text-slate-900 cursor-pointer"
+            className="w-full flex items-center justify-between gap-3 px-3 py-2 font-semibold text-slate-900 dark:text-slate-100 cursor-pointer"
           >
             <span className="whitespace-nowrap">Map Legend</span>
             {legendOpen ? (
-              <ChevronDown size={14} className="text-slate-500 shrink-0" aria-hidden="true" />
+              <ChevronDown
+                size={14}
+                className="text-slate-500 dark:text-slate-400 shrink-0"
+                aria-hidden="true"
+              />
             ) : (
-              <ChevronUp size={14} className="text-slate-500 shrink-0" aria-hidden="true" />
+              <ChevronUp
+                size={14}
+                className="text-slate-500 dark:text-slate-400 shrink-0"
+                aria-hidden="true"
+              />
             )}
           </button>
 
           {legendOpen ? (
-            <ul className="border-t border-slate-100 px-3 py-2 space-y-1.5">
+            <ul className="border-t border-slate-100 dark:border-slate-800 px-3 py-2 space-y-1.5">
               <li className="flex items-center gap-2">
                 <span
                   aria-hidden="true"
@@ -702,41 +1053,101 @@ export function CampusMap({
                 >
                   <span className="w-2.5 h-2.5 rounded-full bg-blue-600 border border-white" />
                 </span>
-                <span className="text-slate-700">Your location</span>
+                <span className="text-slate-700 dark:text-slate-200">Your location</span>
               </li>
-              <li className="flex items-center gap-2">
-                <span
-                  aria-hidden="true"
-                  className="w-4 h-4 rounded-[5px] bg-white border-2 border-blue-600 shrink-0"
-                />
-                <span className="text-slate-700">Nearby users</span>
-              </li>
-              <li className="flex items-center gap-2">
-                <span
-                  aria-hidden="true"
-                  className="w-4 h-4 rounded-[5px] bg-slate-900 text-white text-[9px] font-bold flex items-center justify-center shrink-0"
+              <li>
+                <button
+                  type="button"
+                  onClick={() => toggleEntityFilter("namedUsers")}
+                  className={`w-full flex items-center justify-between gap-2 text-left cursor-pointer ${
+                    entityFilters.namedUsers ? "" : "opacity-50"
+                  }`}
                 >
-                  ?
-                </span>
-                <span className="text-slate-700">Anonymous users</span>
+                  <span className="flex items-center gap-2">
+                    <span
+                      aria-hidden="true"
+                      className="w-4 h-4 rounded-[5px] bg-white dark:bg-slate-900 border-2 border-blue-600 shrink-0"
+                    />
+                    <span className={entityFilters.namedUsers ? "text-slate-700 dark:text-slate-200" : "line-through text-slate-500 dark:text-slate-400"}>
+                      Profile users
+                    </span>
+                  </span>
+                  {!entityFilters.namedUsers ? (
+                    <span className="text-[10px] text-slate-400">Off</span>
+                  ) : null}
+                </button>
               </li>
-              <li className="flex items-center gap-2">
-                <span
-                  aria-hidden="true"
-                  className="w-4 h-4 rounded-full bg-white border-2 border-amber-500 text-slate-900 text-[9px] font-bold flex items-center justify-center shrink-0"
+              <li>
+                <button
+                  type="button"
+                  onClick={() => toggleEntityFilter("anonymousUsers")}
+                  className={`w-full flex items-center justify-between gap-2 text-left cursor-pointer ${
+                    entityFilters.anonymousUsers ? "" : "opacity-50"
+                  }`}
                 >
-                  ◎
-                </span>
-                <span className="text-slate-700">Campus photos</span>
+                  <span className="flex items-center gap-2">
+                    <span
+                      aria-hidden="true"
+                      className="w-4 h-4 rounded-[5px] bg-slate-900 dark:bg-slate-700 text-white text-[9px] font-bold flex items-center justify-center shrink-0"
+                    >
+                      ?
+                    </span>
+                    <span className={entityFilters.anonymousUsers ? "text-slate-700 dark:text-slate-200" : "line-through text-slate-500 dark:text-slate-400"}>
+                      Anonymous users
+                    </span>
+                  </span>
+                  {!entityFilters.anonymousUsers ? (
+                    <span className="text-[10px] text-slate-400">Off</span>
+                  ) : null}
+                </button>
               </li>
-              <li className="flex items-center gap-2">
-                <span
-                  aria-hidden="true"
-                  className="w-4 h-4 rounded-full bg-amber-500 text-white text-[8px] font-bold flex items-center justify-center shrink-0"
+              <li>
+                <button
+                  type="button"
+                  onClick={() => toggleEntityFilter("photos")}
+                  className={`w-full flex items-center justify-between gap-2 text-left cursor-pointer ${
+                    entityFilters.photos ? "" : "opacity-50"
+                  }`}
                 >
-                  ▶
-                </span>
-                <span className="text-slate-700">Campus reels</span>
+                  <span className="flex items-center gap-2">
+                    <span
+                      aria-hidden="true"
+                      className="w-4 h-4 rounded-full bg-white dark:bg-slate-900 border-2 border-amber-500 text-slate-900 dark:text-amber-400 text-[9px] font-bold flex items-center justify-center shrink-0"
+                    >
+                      ◎
+                    </span>
+                    <span className={entityFilters.photos ? "text-slate-700 dark:text-slate-200" : "line-through text-slate-500 dark:text-slate-400"}>
+                      Campus photos
+                    </span>
+                  </span>
+                  {!entityFilters.photos ? (
+                    <span className="text-[10px] text-slate-400">Off</span>
+                  ) : null}
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => toggleEntityFilter("reels")}
+                  className={`w-full flex items-center justify-between gap-2 text-left cursor-pointer ${
+                    entityFilters.reels ? "" : "opacity-50"
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <span
+                      aria-hidden="true"
+                      className="w-4 h-4 rounded-full bg-amber-500 text-white text-[8px] font-bold flex items-center justify-center shrink-0"
+                    >
+                      ▶
+                    </span>
+                    <span className={entityFilters.reels ? "text-slate-700 dark:text-slate-200" : "line-through text-slate-500 dark:text-slate-400"}>
+                      Media reels
+                    </span>
+                  </span>
+                  {!entityFilters.reels ? (
+                    <span className="text-[10px] text-slate-400">Off</span>
+                  ) : null}
+                </button>
               </li>
               <li className="flex items-center gap-2">
                 <span
@@ -745,7 +1156,7 @@ export function CampusMap({
                 >
                   ★
                 </span>
-                <span className="text-slate-700">Searched location</span>
+                <span className="text-slate-700 dark:text-slate-200">Searched location</span>
               </li>
             </ul>
           ) : null}
@@ -753,19 +1164,33 @@ export function CampusMap({
       </div>
 
       {/* Compact legend footer */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/80 px-4 py-2 text-xs text-slate-500">
-        <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 px-4 py-2 text-xs text-slate-500 dark:text-slate-400">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span className="inline-flex items-center gap-1.5">
-            <Layers size={13} className="text-slate-400" aria-hidden="true" />
+            <Layers size={13} className="text-slate-400 dark:text-slate-500" aria-hidden="true" />
             Free OpenStreetMap / Esri live map
           </span>
           <span aria-hidden="true">·</span>
-          <span>
-            {nearbyUsers.length} nearby · {mediaItems.length} campus drops
+          <span className="tabular-nums">
+            {hiddenFilterCount > 0
+              ? `${filteredMapUsers.length}/${nearbyUsers.length} nearby · ${filteredMapMedia.length}/${mediaItems.length} campus drops`
+              : `${nearbyUsers.length} nearby · ${mediaItems.length} campus drops`}
           </span>
+          {hiddenFilterCount > 0 ? (
+            <>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={() => applyEntityFilters({ ...DEFAULT_MAP_FILTERS })}
+                className="font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+              >
+                Show all layers
+              </button>
+            </>
+          ) : null}
         </div>
         {isDemoMode ? (
-          <span className="text-blue-700 font-medium">
+          <span className="text-blue-700 dark:text-blue-400 font-medium">
             Tap anywhere on the map to move your demo pin
           </span>
         ) : null}

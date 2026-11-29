@@ -11,6 +11,9 @@ export default function App() {
         <PermissionScreen
           gender={campus.gender}
           setGender={campus.setGender}
+          activityTags={campus.activityTags}
+          onToggleActivityTag={campus.toggleActivityTag}
+          dailyStreak={campus.dailyStreak}
           onEnterAnonymous={campus.enterAnonymouslyWithLocation}
           onContinueWithProfile={campus.requestPermission}
           onDemo={() => campus.continueWithDemoLocation(true)}
@@ -29,6 +32,9 @@ export default function App() {
           bio={campus.bio}
           setUsername={campus.setUsername}
           setBio={campus.setBio}
+          activityTags={campus.activityTags}
+          onToggleActivityTag={campus.toggleActivityTag}
+          dailyStreak={campus.dailyStreak}
           onSave={campus.saveProfile}
           onSkipAnonymous={campus.skipToAnonymous}
           error={campus.error}
@@ -48,8 +54,9 @@ export default function App() {
         onToggleAnonymous={campus.toggleAnonymousMode}
         onShuffleAlias={campus.shuffleAlias}
         onEditProfile={() => campus.setScreen("profile")}
-        vibe={campus.vibe}
-        setVibe={campus.setVibe}
+        activityTags={campus.activityTags}
+        onToggleActivityTag={campus.toggleActivityTag}
+        dailyStreak={campus.dailyStreak}
         gender={campus.gender}
         setGender={campus.setGender}
         isVisible={campus.isVisible}
@@ -70,6 +77,10 @@ export default function App() {
         favorites={campus.favorites}
         favoriteUsernames={campus.favoriteUsernames}
         onToggleFavorite={campus.toggleFavorite}
+        blockedUsers={campus.blockedUsers}
+        blockedUsernames={campus.blockedUsernames}
+        onBlockUser={campus.handleBlockUser}
+        onUnblockUser={campus.handleUnblockUser}
         loungeMessages={campus.loungeMessages}
         activePeer={campus.activePeer}
         onSelectPeer={campus.setActivePeer}

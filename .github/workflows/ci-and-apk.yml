@@ -1,0 +1,135 @@
+name: CI & Build All Artifacts
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      api_base_url:
+        description: "Optional backend API URL for the Android APK (e.g. https://your-backend.run.app)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    name: Test, Lint & Build Web, Extension & Server Artifacts
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+
+      - name: Install web dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: TypeScript lint check
+        run: npm run lint
+
+      - name: Run Vitest test suite
+        run: npm test
+
+      - name: Build production Web / PWA bundle
+        run: npm run build
+
+      - name: Build Chrome / Edge browser extension
+        run: |
+          npm run build:extension
+          test -f extension/dist/assets/index.js
+          test -f extension/dist/assets/index.css
+
+      - name: Stage full-stack server bundle
+        run: |
+          rm -rf artifacts/server-bundle
+          mkdir -p artifacts/server-bundle
+          cp server.ts package.json tsconfig.json .env.example Dockerfile.web artifacts/server-bundle/
+          cp -r dist artifacts/server-bundle/dist
+          cp -r backend artifacts/server-bundle/backend
+
+      - name: Upload Web / PWA artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: campusradius-pwa-web
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Chrome / Edge Extension artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: campusradius-chrome-extension
+          path: extension/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Full-Stack Server Bundle artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: campusradius-server-bundle
+          path: artifacts/server-bundle/
+          if-no-files-found: error
+          retention-days: 14
+
+  build-apk:
+    name: Build Android Phone APK
+    needs: test-and-build
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+
+      - name: Set up Java 17 (Temurin)
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install mobile dependencies
+        run: npm install --legacy-peer-deps --no-audit --no-fund
+
+      - name: Generate native Android project via Expo Prebuild
+        env:
+          EXPO_PUBLIC_API_BASE_URL: ${{ inputs.api_base_url || vars.EXPO_PUBLIC_API_BASE_URL || '' }}
+        run: npx expo prebuild --platform android --non-interactive --clean
+
+      - name: Build standalone Android APK with Gradle
+        env:
+          EXPO_PUBLIC_API_BASE_URL: ${{ inputs.api_base_url || vars.EXPO_PUBLIC_API_BASE_URL || '' }}
+          ORG_GRADLE_PROJECT_reactNativeArchitectures: arm64-v8a,armeabi-v7a
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Verify APK output
+        run: |
+          APK_PATH="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "Expected APK not found at $APK_PATH"
+            exit 1
+          fi
+          ls -lh "$APK_PATH"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: campusradius-android-apk
+          path: mobile/android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 14
