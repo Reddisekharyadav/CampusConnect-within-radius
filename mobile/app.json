@@ -5,9 +5,11 @@
     "slug": "campusconnect",
     "version": "1.0.0",
     "orientation": "portrait",
+    "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "backgroundColor": "#eef3ff",
     "splash": {
+      "image": "./assets/splash-icon.png",
       "backgroundColor": "#eef3ff",
       "resizeMode": "contain"
     },
@@ -17,6 +19,7 @@
     "android": {
       "package": "com.campusradius.app",
       "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#eef3ff"
       }
     },
@@ -24,6 +27,15 @@
       "bundler": "metro"
     },
     "plugins": [
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 200,
+          "resizeMode": "contain",
+          "backgroundColor": "#eef3ff"
+        }
+      ],
       [
         "expo-location",
         {

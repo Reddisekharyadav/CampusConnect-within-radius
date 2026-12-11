@@ -2,11 +2,13 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import {
+  Camera,
   ChevronDown,
   ChevronUp,
   Crosshair,
   Eye,
   EyeOff,
+  Film,
   Layers,
   Loader2,
   MapPin,
@@ -14,6 +16,7 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
+import { useTheme } from "../hooks/useTheme";
 import {
   countHiddenMapFilters,
   DEFAULT_MAP_FILTERS,
@@ -23,6 +26,17 @@ import {
   saveMapFilters,
   type MapEntityFilters,
 } from "../utils/mapFilters";
+import {
+  computeDistanceMeters,
+  computeRadiusBounds,
+  formatMapDistance,
+  getMediaPinCategory,
+  getUserPinCategory,
+  MAP_PIN_STYLES,
+  resolveMediaDistanceMeters,
+  resolveUserDistanceMeters,
+  type MapPinCategory,
+} from "../utils/mapGeometry";
 import type { CampusMediaItem, Coordinates, NearbyUser } from "../types";
 
 interface NominatimResult {
@@ -34,31 +48,166 @@ interface NominatimResult {
   lon: string;
 }
 
-type MapStyle = "osm" | "satellite" | "terrain";
+type MapStyle = "streets" | "dark" | "satellite" | "terrain";
 
-const TILE_LAYERS: Record<
-  MapStyle,
-  { label: string; url: string; attribution: string; maxZoom: number }
-> = {
-  osm: {
+interface TileLayerConfig {
+  label: string;
+  url: string;
+  attribution: string;
+  maxZoom: number;
+  subdomains?: string[];
+  isDarkSurface: boolean;
+}
+
+const TILE_LAYERS: Record<MapStyle, TileLayerConfig> = {
+  streets: {
     label: "Streets",
-    url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-    attribution: "&copy; OpenStreetMap contributors",
-    maxZoom: 19,
+    url: "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png",
+    attribution:
+      '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
+    maxZoom: 20,
+    subdomains: ["a", "b", "c", "d"],
+    isDarkSurface: false,
+  },
+  dark: {
+    label: "Dark",
+    url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
+    attribution:
+      '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
+    maxZoom: 20,
+    subdomains: ["a", "b", "c", "d"],
+    isDarkSurface: true,
   },
   satellite: {
     label: "Satellite",
     url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
     attribution: "Tiles &copy; Esri",
     maxZoom: 19,
+    isDarkSurface: true,
   },
   terrain: {
     label: "Terrain",
     url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
     attribution: "Tiles &copy; Esri &mdash; Esri, USGS, NOAA",
     maxZoom: 19,
+    isDarkSurface: false,
   },
 };
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function createStaticSvgIcon(kind: "camera" | "reel" | "star"): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 20 20");
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("aria-hidden", "true");
+
+  if (kind === "camera") {
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute(
+      "d",
+      "M3.5 6.75A1.75 1.75 0 0 1 5.25 5h1.2l.85-1.2a1 1 0 0 1 .82-.43h3.76a1 1 0 0 1 .82.43L13.55 5h1.2a1.75 1.75 0 0 1 1.75 1.75v7A1.75 1.75 0 0 1 14.75 15.5h-9.5A1.75 1.75 0 0 1 3.5 13.75v-7Z"
+    );
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "1.7");
+    path.setAttribute("stroke-linejoin", "round");
+    svg.appendChild(path);
+
+    const lens = document.createElementNS(SVG_NS, "circle");
+    lens.setAttribute("cx", "10");
+    lens.setAttribute("cy", "10.2");
+    lens.setAttribute("r", "2.4");
+    lens.setAttribute("stroke", "currentColor");
+    lens.setAttribute("stroke-width", "1.7");
+    svg.appendChild(lens);
+  } else if (kind === "reel") {
+    const play = document.createElementNS(SVG_NS, "path");
+    play.setAttribute("d", "M7 5.2L15.2 10L7 14.8V5.2Z");
+    play.setAttribute("fill", "currentColor");
+    play.setAttribute("stroke", "currentColor");
+    play.setAttribute("stroke-width", "1.2");
+    play.setAttribute("stroke-linejoin", "round");
+    svg.appendChild(play);
+  } else {
+    const star = document.createElementNS(SVG_NS, "path");
+    star.setAttribute(
+      "d",
+      "M10 2.6l2.15 4.35 4.8.7-3.47 3.38.82 4.78L10 13.55l-4.3 2.26.82-4.78L3.05 7.65l4.8-.7L10 2.6Z"
+    );
+    star.setAttribute("fill", "currentColor");
+    svg.appendChild(star);
+  }
+
+  return svg;
+}
+
+function createColorCodedPinElement(options: {
+  category: MapPinCategory;
+  glyphText?: string;
+  glyphIcon?: "camera" | "reel" | "star";
+  distanceLabel?: string | null;
+  ariaLabel: string;
+}): HTMLDivElement {
+  const styleMeta = MAP_PIN_STYLES[options.category];
+  const root = document.createElement("div");
+  root.className = `cr-pin ${styleMeta.cssClass}`;
+  root.dataset.pinCategory = options.category;
+  root.setAttribute("aria-label", options.ariaLabel);
+
+  const head = document.createElement("div");
+  head.className = "cr-pin-head";
+
+  if (options.glyphIcon) {
+    head.appendChild(createStaticSvgIcon(options.glyphIcon));
+  } else {
+    const labelSpan = document.createElement("span");
+    labelSpan.className = "cr-pin-glyph";
+    labelSpan.textContent = options.glyphText ?? "?";
+    head.appendChild(labelSpan);
+  }
+  root.appendChild(head);
+
+  const stem = document.createElement("div");
+  stem.className = "cr-pin-stem";
+  stem.setAttribute("aria-hidden", "true");
+  root.appendChild(stem);
+
+  if (options.distanceLabel) {
+    const badge = document.createElement("span");
+    badge.className = "cr-pin-distance";
+    badge.dataset.distanceBadge = "true";
+    badge.textContent = options.distanceLabel;
+    root.appendChild(badge);
+  }
+
+  return root;
+}
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === "undefined" || !window.matchMedia) return false;
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function getCircleThemeColors(isDarkSurface: boolean) {
+  if (isDarkSurface) {
+    return {
+      stroke: "#60a5fa",
+      fill: "#3b82f6",
+      fillOpacity: 0.14,
+      pulseStroke: "#93c5fd",
+      pulseFill: "#60a5fa",
+    };
+  }
+  return {
+    stroke: "#2563eb",
+    fill: "#3b82f6",
+    fillOpacity: 0.1,
+    pulseStroke: "#2563eb",
+    pulseFill: "#3b82f6",
+  };
+}
 
 interface CampusMapProps {
   coords: Coordinates;
@@ -83,15 +232,23 @@ export function CampusMap({
   onBlockUser,
   onOpenMediaItem,
 }: Readonly<CampusMapProps>) {
+  const { isDark } = useTheme();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const baseLayersRef = useRef<Record<MapStyle, L.TileLayer> | null>(null);
   const selfMarkerRef = useRef<L.Marker | null>(null);
   const circleRef = useRef<L.Circle | null>(null);
+  const pulseRing1Ref = useRef<L.Circle | null>(null);
+  const pulseRing2Ref = useRef<L.Circle | null>(null);
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
   const searchMarkerRef = useRef<L.Marker | null>(null);
   const searchAbortRef = useRef<AbortController | null>(null);
-  const [mapStyle, setMapStyle] = useState<MapStyle>("osm");
+  const prevRadiusRef = useRef<number>(radius);
+  const prevCoordsRef = useRef<Coordinates>(coords);
+  const prevIsDarkRef = useRef<boolean>(isDark);
+  const fitDebounceRef = useRef<number | null>(null);
+
+  const [mapStyle, setMapStyle] = useState<MapStyle>(() => (isDark ? "dark" : "streets"));
   const [legendOpen, setLegendOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
   const [entityFilters, setEntityFilters] = useState<MapEntityFilters>(() => loadMapFilters());
@@ -101,6 +258,19 @@ export function CampusMap({
   const [searchError, setSearchError] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [hasSearchPin, setHasSearchPin] = useState(false);
+
+  const isDarkMapSurface = TILE_LAYERS[mapStyle].isDarkSurface;
+
+  // Automatically switch between clean Streets (Voyager) and Dark (Dark Matter) when app theme toggles
+  useEffect(() => {
+    if (prevIsDarkRef.current === isDark) return;
+    prevIsDarkRef.current = isDark;
+    setMapStyle((current) => {
+      if (isDark && current === "streets") return "dark";
+      if (!isDark && current === "dark") return "streets";
+      return current;
+    });
+  }, [isDark]);
 
   const toggleEntityFilter = (key: keyof MapEntityFilters) => {
     setEntityFilters((prev) => {
@@ -180,28 +350,28 @@ export function CampusMap({
 
     L.control.zoom({ position: "bottomright" }).addTo(map);
 
+    const createTileLayer = (cfg: TileLayerConfig) =>
+      L.tileLayer(cfg.url, {
+        attribution: cfg.attribution,
+        maxZoom: cfg.maxZoom,
+        ...(cfg.subdomains ? { subdomains: cfg.subdomains } : {}),
+      });
+
     const layers: Record<MapStyle, L.TileLayer> = {
-      osm: L.tileLayer(TILE_LAYERS.osm.url, {
-        attribution: TILE_LAYERS.osm.attribution,
-        maxZoom: TILE_LAYERS.osm.maxZoom,
-      }),
-      satellite: L.tileLayer(TILE_LAYERS.satellite.url, {
-        attribution: TILE_LAYERS.satellite.attribution,
-        maxZoom: TILE_LAYERS.satellite.maxZoom,
-      }),
-      terrain: L.tileLayer(TILE_LAYERS.terrain.url, {
-        attribution: TILE_LAYERS.terrain.attribution,
-        maxZoom: TILE_LAYERS.terrain.maxZoom,
-      }),
+      streets: createTileLayer(TILE_LAYERS.streets),
+      dark: createTileLayer(TILE_LAYERS.dark),
+      satellite: createTileLayer(TILE_LAYERS.satellite),
+      terrain: createTileLayer(TILE_LAYERS.terrain),
     };
 
-    layers.osm.addTo(map);
+    layers[mapStyle].addTo(map);
     baseLayersRef.current = layers;
 
     L.control
       .layers(
         {
-          [TILE_LAYERS.osm.label]: layers.osm,
+          [TILE_LAYERS.streets.label]: layers.streets,
+          [TILE_LAYERS.dark.label]: layers.dark,
           [TILE_LAYERS.satellite.label]: layers.satellite,
           [TILE_LAYERS.terrain.label]: layers.terrain,
         },
@@ -219,11 +389,12 @@ export function CampusMap({
       }
     });
 
+    // Self location marker with concentric live beacon pulse
     const selfIcon = L.divIcon({
       className: "cr-map-self-pin",
-      html: `<div class="cr-self-ring"><div class="cr-self-core"></div></div>`,
-      iconSize: [28, 28],
-      iconAnchor: [14, 14],
+      html: `<div class="cr-self-beacon" aria-label="Your location"><span class="cr-self-pulse"></span><span class="cr-self-ring"><span class="cr-self-core"></span></span></div>`,
+      iconSize: [36, 36],
+      iconAnchor: [18, 18],
     });
 
     selfMarkerRef.current = L.marker([coords.latitude, coords.longitude], {
@@ -231,14 +402,53 @@ export function CampusMap({
       zIndexOffset: 500,
     }).addTo(map);
 
-    circleRef.current = L.circle([coords.latitude, coords.longitude], {
+    const circleTheme = getCircleThemeColors(TILE_LAYERS[mapStyle].isDarkSurface);
+    const radiusRenderer = L.svg({ padding: 0.5 });
+
+    // Animated staggered SVG pulse rings synced to the user's geographic radius
+    pulseRing1Ref.current = L.circle([coords.latitude, coords.longitude], {
       radius,
-      color: "#2563eb",
+      renderer: radiusRenderer,
+      color: circleTheme.pulseStroke,
       weight: 2,
       opacity: 0.75,
-      fillColor: "#3b82f6",
-      fillOpacity: 0.12,
-    }).addTo(map);
+      fillColor: circleTheme.pulseFill,
+      fillOpacity: 0.14,
+      interactive: false,
+      className: "cr-radius-pulse cr-radius-pulse-1",
+    });
+
+    pulseRing2Ref.current = L.circle([coords.latitude, coords.longitude], {
+      radius,
+      renderer: radiusRenderer,
+      color: circleTheme.pulseStroke,
+      weight: 1.75,
+      opacity: 0.65,
+      fillColor: circleTheme.pulseFill,
+      fillOpacity: 0.1,
+      interactive: false,
+      className: "cr-radius-pulse cr-radius-pulse-2",
+    });
+
+    // Main outer radius boundary circle
+    circleRef.current = L.circle([coords.latitude, coords.longitude], {
+      radius,
+      renderer: radiusRenderer,
+      color: circleTheme.stroke,
+      weight: 2,
+      opacity: 0.85,
+      dashArray: "6 5",
+      fillColor: circleTheme.fill,
+      fillOpacity: circleTheme.fillOpacity,
+      interactive: false,
+      className: "cr-radius-boundary",
+    });
+
+    if (entityFilters.radiusRing) {
+      pulseRing1Ref.current.addTo(map);
+      pulseRing2Ref.current.addTo(map);
+      circleRef.current.addTo(map);
+    }
 
     markersLayerRef.current = L.layerGroup().addTo(map);
 
@@ -253,11 +463,31 @@ export function CampusMap({
 
     mapRef.current = map;
 
-    // Ensure accurate sizing once container layout settles
-    const resizeTimer = window.setTimeout(() => map.invalidateSize(), 150);
+    // Frame the initial radius cleanly once layout settles
+    const initialBounds = computeRadiusBounds(coords, radius);
+    map.fitBounds(initialBounds, {
+      paddingTopLeft: [28, 62],
+      paddingBottomRight: [28, 36],
+      maxZoom: 19,
+      animate: false,
+    });
+
+    const resizeTimer = window.setTimeout(() => {
+      map.invalidateSize();
+      map.fitBounds(computeRadiusBounds(coords, radius), {
+        paddingTopLeft: [28, 62],
+        paddingBottomRight: [28, 36],
+        maxZoom: 19,
+        animate: false,
+      });
+    }, 160);
 
     return () => {
       window.clearTimeout(resizeTimer);
+      if (fitDebounceRef.current !== null) {
+        window.clearTimeout(fitDebounceRef.current);
+        fitDebounceRef.current = null;
+      }
       searchAbortRef.current?.abort();
       searchMarkerRef.current = null;
       map.remove();
@@ -265,12 +495,14 @@ export function CampusMap({
       baseLayersRef.current = null;
       selfMarkerRef.current = null;
       circleRef.current = null;
+      pulseRing1Ref.current = null;
+      pulseRing2Ref.current = null;
       markersLayerRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Swap active tile layer when toolbar style changes (stays synced with L.control.layers)
+  // Swap active tile layer & adapt circle palette when mapStyle changes
   useEffect(() => {
     const map = mapRef.current;
     const layers = baseLayersRef.current;
@@ -286,26 +518,91 @@ export function CampusMap({
         map.removeLayer(layer);
       }
     });
+
+    const circleTheme = getCircleThemeColors(TILE_LAYERS[mapStyle].isDarkSurface);
+    circleRef.current?.setStyle({
+      color: circleTheme.stroke,
+      fillColor: circleTheme.fill,
+      fillOpacity: circleTheme.fillOpacity,
+    });
+    pulseRing1Ref.current?.setStyle({
+      color: circleTheme.pulseStroke,
+      fillColor: circleTheme.pulseFill,
+    });
+    pulseRing2Ref.current?.setStyle({
+      color: circleTheme.pulseStroke,
+      fillColor: circleTheme.pulseFill,
+    });
   }, [mapStyle]);
 
-  // Update center marker and radius circle smoothly (and toggle radius ring visibility)
+  // Update center marker, radius circle, pulse rings, and smooth zoom-to-fit on radius changes
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !selfMarkerRef.current || !circleRef.current) return;
+    const selfMarker = selfMarkerRef.current;
+    const mainCircle = circleRef.current;
+    const pulse1 = pulseRing1Ref.current;
+    const pulse2 = pulseRing2Ref.current;
+    if (!map || !selfMarker || !mainCircle || !pulse1 || !pulse2) return;
+
     const latLng: [number, number] = [coords.latitude, coords.longitude];
-    selfMarkerRef.current.setLatLng(latLng);
-    circleRef.current.setLatLng(latLng);
-    circleRef.current.setRadius(radius);
+    selfMarker.setLatLng(latLng);
+    mainCircle.setLatLng(latLng);
+    mainCircle.setRadius(radius);
+    pulse1.setLatLng(latLng);
+    pulse1.setRadius(radius);
+    pulse2.setLatLng(latLng);
+    pulse2.setRadius(radius);
+
+    const ringLayers = [pulse1, pulse2, mainCircle];
     if (entityFilters.radiusRing) {
-      if (!map.hasLayer(circleRef.current)) {
-        circleRef.current.addTo(map);
+      for (const ring of ringLayers) {
+        if (!map.hasLayer(ring)) {
+          ring.addTo(map);
+        }
       }
-    } else if (map.hasLayer(circleRef.current)) {
-      map.removeLayer(circleRef.current);
+    } else {
+      for (const ring of ringLayers) {
+        if (map.hasLayer(ring)) {
+          map.removeLayer(ring);
+        }
+      }
+    }
+
+    const radiusChanged = prevRadiusRef.current !== radius;
+    const coordsChanged =
+      prevCoordsRef.current.latitude !== coords.latitude ||
+      prevCoordsRef.current.longitude !== coords.longitude;
+
+    prevRadiusRef.current = radius;
+    prevCoordsRef.current = coords;
+
+    if (radiusChanged) {
+      if (fitDebounceRef.current !== null) {
+        window.clearTimeout(fitDebounceRef.current);
+      }
+      fitDebounceRef.current = window.setTimeout(() => {
+        fitDebounceRef.current = null;
+        if (!mapRef.current) return;
+        const bounds = computeRadiusBounds(coords, radius);
+        const reduced = prefersReducedMotion();
+        mapRef.current.flyToBounds(bounds, {
+          paddingTopLeft: [28, 62],
+          paddingBottomRight: [28, 36],
+          maxZoom: 19,
+          animate: !reduced,
+          duration: reduced ? 0 : 0.65,
+          easeLinearity: 0.25,
+        });
+      }, 110);
+    } else if (coordsChanged) {
+      map.panTo(latLng, {
+        animate: !prefersReducedMotion(),
+        duration: 0.45,
+      });
     }
   }, [coords.latitude, coords.longitude, radius, entityFilters.radiusRing]);
 
-  // Render filtered nearby user pins and media drop pins using safe DOM nodes
+  // Render filtered nearby user pins and campus drop pins with color-coding & distance badges
   useEffect(() => {
     const layer = markersLayerRef.current;
     if (!layer) return;
@@ -314,23 +611,32 @@ export function CampusMap({
     for (const user of filteredMapUsers) {
       if (typeof user.latitude !== "number" || typeof user.longitude !== "number") continue;
 
-      const labelText = (user.fullName || user.username).slice(0, 2).toUpperCase();
-      const pinEl = document.createElement("div");
-      pinEl.className = user.isAnonymous ? "cr-user-pin cr-user-pin-anon" : "cr-user-pin";
-      pinEl.textContent = user.isAnonymous ? "?" : labelText;
+      const displayName = user.isAnonymous ? user.username : user.fullName || user.username;
+      const initials = (user.fullName || user.username).trim().slice(0, 2).toUpperCase();
+      const distanceMeters = resolveUserDistanceMeters(coords, user);
+      const distanceBadge = formatMapDistance(distanceMeters);
+      const category = getUserPinCategory(user);
+
+      const pinEl = createColorCodedPinElement({
+        category,
+        glyphText: user.isAnonymous ? "?" : initials,
+        distanceLabel: distanceBadge,
+        ariaLabel: `${displayName}${distanceBadge ? `, ${distanceBadge} away` : ""}`,
+      });
 
       const icon = L.divIcon({
         className: "cr-map-div-icon",
         html: pinEl,
-        iconSize: [34, 34],
-        iconAnchor: [17, 17],
+        iconSize: [58, 62],
+        iconAnchor: [29, 41],
+        popupAnchor: [0, -40],
       });
 
       const popupRoot = document.createElement("div");
       popupRoot.className = "cr-map-popup";
 
       const title = document.createElement("strong");
-      title.textContent = user.isAnonymous ? user.username : user.fullName || user.username;
+      title.textContent = displayName;
       popupRoot.appendChild(title);
 
       const meta = document.createElement("div");
@@ -348,9 +654,9 @@ export function CampusMap({
           ? [user.vibe]
           : [];
       meta.textContent = [
-        `${user.distance}m away`,
+        distanceBadge ? `${distanceBadge} away` : `${user.distance}m away`,
         genderLabel,
-        user.isAnonymous ? "Anonymous" : "",
+        user.isAnonymous ? "Anonymous" : "Profile",
       ]
         .filter(Boolean)
         .join(" · ");
@@ -392,10 +698,7 @@ export function CampusMap({
         blockBtn.type = "button";
         blockBtn.className = "cr-map-popup-btn-danger";
         blockBtn.textContent = "Block";
-        blockBtn.setAttribute(
-          "aria-label",
-          `Block ${user.isAnonymous ? user.username : user.fullName || user.username}`
-        );
+        blockBtn.setAttribute("aria-label", `Block ${displayName}`);
         blockBtn.addEventListener("click", () => {
           onBlockRef.current?.(user);
         });
@@ -404,7 +707,7 @@ export function CampusMap({
 
       popupRoot.appendChild(actionsRow);
 
-      L.marker([user.latitude, user.longitude], { icon })
+      L.marker([user.latitude, user.longitude], { icon, riseOnHover: true })
         .bindPopup(popupRoot, { maxWidth: 245 })
         .addTo(layer);
     }
@@ -412,28 +715,37 @@ export function CampusMap({
     for (const item of filteredMapMedia.slice(0, 12)) {
       if (typeof item.latitude !== "number" || typeof item.longitude !== "number") continue;
 
-      const pinEl = document.createElement("div");
-      pinEl.className =
-        item.kind === "reel" ? "cr-media-pin cr-media-pin-reel" : "cr-media-pin";
-      pinEl.textContent = item.kind === "reel" ? "▶" : "◎";
+      const distanceMeters = resolveMediaDistanceMeters(coords, item);
+      const distanceBadge = formatMapDistance(distanceMeters);
+      const category = getMediaPinCategory(item);
+
+      const pinEl = createColorCodedPinElement({
+        category,
+        glyphIcon: item.kind === "reel" ? "reel" : "camera",
+        distanceLabel: distanceBadge,
+        ariaLabel: `${item.kind === "reel" ? "Media reel" : "Campus photo"} at ${item.spotLabel}${
+          distanceBadge ? `, ${distanceBadge} away` : ""
+        }`,
+      });
 
       const icon = L.divIcon({
         className: "cr-map-div-icon",
         html: pinEl,
-        iconSize: [28, 28],
-        iconAnchor: [14, 14],
+        iconSize: [58, 62],
+        iconAnchor: [29, 41],
+        popupAnchor: [0, -40],
       });
 
       const popupRoot = document.createElement("div");
       popupRoot.className = "cr-map-popup";
 
       const title = document.createElement("strong");
-      title.textContent = `${item.kind === "reel" ? "Campus Reel" : "Photo"} · ${item.spotLabel}`;
+      title.textContent = `${item.kind === "reel" ? "Campus Reel" : "Campus Photo"} · ${item.spotLabel}`;
       popupRoot.appendChild(title);
 
       const meta = document.createElement("div");
       meta.className = "cr-map-popup-meta";
-      meta.textContent = `${item.author}${item.distance !== undefined ? ` · ${item.distance}m` : ""}`;
+      meta.textContent = `${item.author}${distanceBadge ? ` · ${distanceBadge} away` : ""}`;
       popupRoot.appendChild(meta);
 
       if (item.caption) {
@@ -454,17 +766,23 @@ export function CampusMap({
         popupRoot.appendChild(btn);
       }
 
-      L.marker([item.latitude, item.longitude], { icon })
+      L.marker([item.latitude, item.longitude], { icon, riseOnHover: true })
         .bindPopup(popupRoot, { maxWidth: 230 })
         .addTo(layer);
     }
-  }, [filteredMapUsers, filteredMapMedia]);
+  }, [filteredMapUsers, filteredMapMedia, coords.latitude, coords.longitude]);
 
   const handleRecenter = () => {
     const map = mapRef.current;
     if (!map) return;
-    map.setView([coords.latitude, coords.longitude], radius <= 120 ? 17 : radius <= 300 ? 16 : 15, {
-      animate: true,
+    const reduced = prefersReducedMotion();
+    map.flyToBounds(computeRadiusBounds(coords, radius), {
+      paddingTopLeft: [28, 62],
+      paddingBottomRight: [28, 36],
+      maxZoom: 19,
+      animate: !reduced,
+      duration: reduced ? 0 : 0.65,
+      easeLinearity: 0.25,
     });
   };
 
@@ -509,15 +827,25 @@ export function CampusMap({
       searchMarkerRef.current = null;
     }
 
-    const pinEl = document.createElement("div");
-    pinEl.className = "cr-search-pin";
-    pinEl.textContent = "★";
+    const distanceMeters = computeDistanceMeters(coords, {
+      latitude: lat,
+      longitude: lon,
+    });
+    const distanceBadge = formatMapDistance(distanceMeters);
+
+    const pinEl = createColorCodedPinElement({
+      category: "search",
+      glyphIcon: "star",
+      distanceLabel: distanceBadge,
+      ariaLabel: `${primaryName}${distanceBadge ? `, ${distanceBadge} away` : ""}`,
+    });
 
     const icon = L.divIcon({
       className: "cr-map-div-icon",
       html: pinEl,
-      iconSize: [32, 32],
-      iconAnchor: [16, 16],
+      iconSize: [58, 62],
+      iconAnchor: [29, 41],
+      popupAnchor: [0, -40],
     });
 
     const popupRoot = document.createElement("div");
@@ -534,7 +862,12 @@ export function CampusMap({
 
     const coordsMeta = document.createElement("div");
     coordsMeta.className = "cr-map-popup-meta";
-    coordsMeta.textContent = `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
+    coordsMeta.textContent = [
+      distanceBadge ? `${distanceBadge} away` : "",
+      `${lat.toFixed(5)}, ${lon.toFixed(5)}`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
     popupRoot.appendChild(coordsMeta);
 
     if (isDemoRef.current && onMoveRef.current) {
@@ -552,13 +885,15 @@ export function CampusMap({
       popupRoot.appendChild(moveBtn);
     }
 
-    const marker = L.marker([lat, lon], { icon, zIndexOffset: 600 })
+    const marker = L.marker([lat, lon], { icon, zIndexOffset: 600, riseOnHover: true })
       .bindPopup(popupRoot, { maxWidth: 250 })
       .addTo(map);
     searchMarkerRef.current = marker;
     setHasSearchPin(true);
 
-    map.flyTo([lat, lon], 17, { duration: 0.9 });
+    map.flyTo([lat, lon], 17, {
+      duration: prefersReducedMotion() ? 0 : 0.85,
+    });
     marker.openPopup();
   };
 
@@ -645,7 +980,7 @@ export function CampusMap({
           <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
             ·
           </span>
-          <span>{radius}m radius</span>
+          <span className="font-mono tabular-nums">{radius}m radius</span>
         </div>
 
         <div className="flex items-center gap-2">
@@ -658,6 +993,7 @@ export function CampusMap({
               <button
                 key={styleKey}
                 type="button"
+                aria-pressed={mapStyle === styleKey}
                 onClick={() => setMapStyle(styleKey)}
                 className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   mapStyle === styleKey
@@ -674,16 +1010,16 @@ export function CampusMap({
             type="button"
             onClick={handleRecenter}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer"
-            title="Recenter on your location"
+            title="Fit map to your active radius"
           >
             <Crosshair size={14} aria-hidden="true" />
-            <span className="hidden sm:inline">Recenter</span>
+            <span className="hidden sm:inline">Fit radius</span>
           </button>
         </div>
       </div>
 
       {/* Interactive Leaflet canvas + floating search bar + floating pin legend */}
-      <div className={`relative ${mapStyle === "osm" ? "cr-map-osm-dark" : ""}`}>
+      <div className={`relative ${isDarkMapSurface ? "cr-map-dark-surface" : "cr-map-light-surface"}`}>
         <div
           ref={containerRef}
           className="w-full h-[340px] lg:h-[520px] z-0"
@@ -869,8 +1205,10 @@ export function CampusMap({
                     swatch: (
                       <span
                         aria-hidden="true"
-                        className="w-4 h-4 rounded-[5px] bg-white dark:bg-slate-900 border-2 border-blue-600 shrink-0"
-                      />
+                        className="w-4 h-4 rounded-full bg-blue-600 text-white text-[8px] font-bold flex items-center justify-center ring-2 ring-white dark:ring-slate-900 shrink-0"
+                      >
+                        AB
+                      </span>
                     ),
                   },
                   {
@@ -880,7 +1218,7 @@ export function CampusMap({
                     swatch: (
                       <span
                         aria-hidden="true"
-                        className="w-4 h-4 rounded-[5px] bg-slate-900 dark:bg-slate-700 text-white text-[9px] font-bold flex items-center justify-center shrink-0"
+                        className="w-4 h-4 rounded-full bg-violet-600 text-white text-[9px] font-bold flex items-center justify-center ring-2 ring-white dark:ring-slate-900 shrink-0"
                       >
                         ?
                       </span>
@@ -893,9 +1231,9 @@ export function CampusMap({
                     swatch: (
                       <span
                         aria-hidden="true"
-                        className="w-4 h-4 rounded-full bg-white dark:bg-slate-900 border-2 border-amber-500 text-slate-900 dark:text-amber-400 text-[9px] font-bold flex items-center justify-center shrink-0"
+                        className="w-4 h-4 rounded-full bg-teal-600 text-white flex items-center justify-center ring-2 ring-white dark:ring-slate-900 shrink-0"
                       >
-                        ◎
+                        <Camera size={9} />
                       </span>
                     ),
                   },
@@ -906,20 +1244,20 @@ export function CampusMap({
                     swatch: (
                       <span
                         aria-hidden="true"
-                        className="w-4 h-4 rounded-full bg-amber-500 text-white text-[8px] font-bold flex items-center justify-center shrink-0"
+                        className="w-4 h-4 rounded-full bg-orange-600 text-white flex items-center justify-center ring-2 ring-white dark:ring-slate-900 shrink-0"
                       >
-                        ▶
+                        <Film size={9} />
                       </span>
                     ),
                   },
                   {
                     key: "radiusRing" as const,
-                    label: "Radius Ring",
+                    label: "Radius Pulse",
                     countLabel: `${radius}m`,
                     swatch: (
                       <span
                         aria-hidden="true"
-                        className="w-4 h-4 rounded-full border-2 border-blue-500 bg-blue-500/15 shrink-0"
+                        className="w-4 h-4 rounded-full border-2 border-dashed border-blue-500 bg-blue-500/15 shrink-0"
                       />
                     ),
                   },
@@ -1020,7 +1358,7 @@ export function CampusMap({
           onDoubleClick={(e) => e.stopPropagation()}
           onMouseDown={(e) => e.stopPropagation()}
           onWheel={(e) => e.stopPropagation()}
-          className="absolute bottom-3 left-3 z-[400] max-w-[220px] rounded-xl border border-slate-200/90 dark:border-slate-700/90 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-md text-xs text-slate-700 dark:text-slate-200"
+          className="absolute bottom-3 left-3 z-[400] max-w-[230px] rounded-xl border border-slate-200/90 dark:border-slate-700/90 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-md text-xs text-slate-700 dark:text-slate-200"
         >
           <button
             type="button"
@@ -1053,7 +1391,7 @@ export function CampusMap({
                 >
                   <span className="w-2.5 h-2.5 rounded-full bg-blue-600 border border-white" />
                 </span>
-                <span className="text-slate-700 dark:text-slate-200">Your location</span>
+                <span className="text-slate-700 dark:text-slate-200">Your location &amp; pulse</span>
               </li>
               <li>
                 <button
@@ -1066,9 +1404,17 @@ export function CampusMap({
                   <span className="flex items-center gap-2">
                     <span
                       aria-hidden="true"
-                      className="w-4 h-4 rounded-[5px] bg-white dark:bg-slate-900 border-2 border-blue-600 shrink-0"
-                    />
-                    <span className={entityFilters.namedUsers ? "text-slate-700 dark:text-slate-200" : "line-through text-slate-500 dark:text-slate-400"}>
+                      className="w-4 h-4 rounded-full bg-blue-600 text-white text-[8px] font-bold flex items-center justify-center shrink-0"
+                    >
+                      AB
+                    </span>
+                    <span
+                      className={
+                        entityFilters.namedUsers
+                          ? "text-slate-700 dark:text-slate-200"
+                          : "line-through text-slate-500 dark:text-slate-400"
+                      }
+                    >
                       Profile users
                     </span>
                   </span>
@@ -1088,11 +1434,17 @@ export function CampusMap({
                   <span className="flex items-center gap-2">
                     <span
                       aria-hidden="true"
-                      className="w-4 h-4 rounded-[5px] bg-slate-900 dark:bg-slate-700 text-white text-[9px] font-bold flex items-center justify-center shrink-0"
+                      className="w-4 h-4 rounded-full bg-violet-600 text-white text-[9px] font-bold flex items-center justify-center shrink-0"
                     >
                       ?
                     </span>
-                    <span className={entityFilters.anonymousUsers ? "text-slate-700 dark:text-slate-200" : "line-through text-slate-500 dark:text-slate-400"}>
+                    <span
+                      className={
+                        entityFilters.anonymousUsers
+                          ? "text-slate-700 dark:text-slate-200"
+                          : "line-through text-slate-500 dark:text-slate-400"
+                      }
+                    >
                       Anonymous users
                     </span>
                   </span>
@@ -1112,11 +1464,17 @@ export function CampusMap({
                   <span className="flex items-center gap-2">
                     <span
                       aria-hidden="true"
-                      className="w-4 h-4 rounded-full bg-white dark:bg-slate-900 border-2 border-amber-500 text-slate-900 dark:text-amber-400 text-[9px] font-bold flex items-center justify-center shrink-0"
+                      className="w-4 h-4 rounded-full bg-teal-600 text-white flex items-center justify-center shrink-0"
                     >
-                      ◎
+                      <Camera size={9} />
                     </span>
-                    <span className={entityFilters.photos ? "text-slate-700 dark:text-slate-200" : "line-through text-slate-500 dark:text-slate-400"}>
+                    <span
+                      className={
+                        entityFilters.photos
+                          ? "text-slate-700 dark:text-slate-200"
+                          : "line-through text-slate-500 dark:text-slate-400"
+                      }
+                    >
                       Campus photos
                     </span>
                   </span>
@@ -1136,11 +1494,17 @@ export function CampusMap({
                   <span className="flex items-center gap-2">
                     <span
                       aria-hidden="true"
-                      className="w-4 h-4 rounded-full bg-amber-500 text-white text-[8px] font-bold flex items-center justify-center shrink-0"
+                      className="w-4 h-4 rounded-full bg-orange-600 text-white flex items-center justify-center shrink-0"
                     >
-                      ▶
+                      <Film size={9} />
                     </span>
-                    <span className={entityFilters.reels ? "text-slate-700 dark:text-slate-200" : "line-through text-slate-500 dark:text-slate-400"}>
+                    <span
+                      className={
+                        entityFilters.reels
+                          ? "text-slate-700 dark:text-slate-200"
+                          : "line-through text-slate-500 dark:text-slate-400"
+                      }
+                    >
                       Media reels
                     </span>
                   </span>
@@ -1152,7 +1516,7 @@ export function CampusMap({
               <li className="flex items-center gap-2">
                 <span
                   aria-hidden="true"
-                  className="w-4 h-4 rounded-full bg-emerald-500 text-white text-[9px] font-bold flex items-center justify-center shrink-0"
+                  className="w-4 h-4 rounded-full bg-emerald-600 text-white text-[9px] font-bold flex items-center justify-center shrink-0"
                 >
                   ★
                 </span>
@@ -1168,7 +1532,11 @@ export function CampusMap({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span className="inline-flex items-center gap-1.5">
             <Layers size={13} className="text-slate-400 dark:text-slate-500" aria-hidden="true" />
-            Free OpenStreetMap / Esri live map
+            {mapStyle === "dark"
+              ? "CARTO Dark Matter map"
+              : mapStyle === "streets"
+              ? "CARTO Voyager / OSM map"
+              : "Esri live map"}
           </span>
           <span aria-hidden="true">·</span>
           <span className="tabular-nums">

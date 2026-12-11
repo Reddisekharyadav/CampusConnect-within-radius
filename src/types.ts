@@ -188,3 +188,64 @@ export interface BlockedPeer {
   username: string;
   blockedAt: string;
 }
+
+export type DeviceFormFactor = "phone" | "tablet" | "laptop" | "desktop";
+export type DeviceMatchReason =
+  | "same_wifi"
+  | "bluetooth_beacon"
+  | "wifi_and_bluetooth"
+  | "nearby_code"
+  | "direct_invite";
+export type SignalBars = 1 | 2 | 3 | 4;
+export type ProximityTier = "very_close" | "close" | "nearby" | "in_range";
+
+export interface NearbyDevicePeer {
+  deviceId: string;
+  deviceCode: string;
+  deviceType: DeviceFormFactor;
+  platformLabel: string;
+  bluetoothReady: boolean;
+  hasBluetoothBeacon: boolean;
+  matchReason: DeviceMatchReason;
+  signalBars: SignalBars;
+  signalPercent: number;
+  proximityTier: ProximityTier;
+  proximityLabel: string;
+  approxDistanceLabel: string;
+  approxDistanceMeters: number;
+  latencyMs?: number;
+  joinedAt: string;
+}
+
+export interface NearbyDeviceSelf {
+  deviceId: string;
+  deviceCode: string;
+  deviceType: DeviceFormFactor;
+  platformLabel: string;
+  bluetoothReady: boolean;
+  bluetoothBeaconLabel?: string;
+  roomCode?: string;
+  inviteToken: string;
+  inviteGreeting: string;
+  joinedAt: string;
+}
+
+export interface BluetoothScannedDevice {
+  id: string;
+  name: string;
+  connected: boolean;
+  scannedAt: string;
+}
+
+export interface NearbyDeviceMessage {
+  id: string;
+  scope: "direct" | "broadcast";
+  fromDeviceId: string;
+  fromDeviceCode: string;
+  fromDeviceType: DeviceFormFactor;
+  fromPlatformLabel: string;
+  toDeviceId: string;
+  text: string;
+  timestamp: string;
+}
+

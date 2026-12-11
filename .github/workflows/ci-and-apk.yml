@@ -106,7 +106,12 @@ jobs:
       - name: Generate native Android project via Expo Prebuild
         env:
           EXPO_PUBLIC_API_BASE_URL: ${{ inputs.api_base_url || vars.EXPO_PUBLIC_API_BASE_URL || '' }}
-        run: npx expo prebuild --platform android --non-interactive --clean
+        run: |
+          npx expo prebuild --platform android --non-interactive --clean
+          if ! find android/app/src/main/res -maxdepth 2 -type f -name 'splashscreen_logo.*' | grep -q .; then
+            mkdir -p android/app/src/main/res/drawable
+            cp assets/splash-icon.png android/app/src/main/res/drawable/splashscreen_logo.png
+          fi
 
       - name: Build standalone Android APK with Gradle
         env:

@@ -1,13 +1,35 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'node:path';
-import {defineConfig} from 'vite';
+import {defineConfig, type Plugin} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
+
+function disableHmrWebSocketPlugin(): Plugin {
+  return {
+    name: 'disable-hmr-websocket-client',
+    apply: 'serve',
+    enforce: 'post',
+    transform(code, id) {
+      const normalized = id.replace(/\\/g, '/');
+      if (
+        normalized.endsWith('/vite/dist/client/client.mjs') ||
+        normalized.includes('@vite/client')
+      ) {
+        return code.replace(
+          /const transport = normalizeModuleRunnerTransport\([\s\S]*?\n\);/,
+          'const transport = normalizeModuleRunnerTransport({ connect() {}, disconnect() {}, send() {} });'
+        );
+      }
+      return undefined;
+    },
+  };
+}
 
 export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
+    disableHmrWebSocketPlugin(),
     VitePWA({
       registerType: 'autoUpdate',
       includeAssets: [
@@ -117,6 +139,7 @@ export default defineConfig({
     },
   },
   server: {
-    hmr: process.env.DISABLE_HMR !== 'true',
+    hmr: false,
+    ws: false,
   },
 });

@@ -40,8 +40,8 @@ import type {
   VibeOption,
 } from "../types";
 
-export type Screen = "permission" | "profile" | "main";
-export type MainTab = "radar" | "chat" | "photos" | "reels";
+export type Screen = "permission" | "profile" | "main" | "devices";
+export type MainTab = "radar" | "devices" | "chat" | "photos" | "reels";
 type LocationMode = "real" | "demo";
 type ViewMode = "list" | "map";
 type ListTab = "nearby" | "favorites";
@@ -1260,6 +1260,7 @@ export function useCampusRadiusController() {
     chatLoading,
     chatMessages,
     enterAnonymouslyWithLocation,
+    openNearbyDevicesStandalone: () => setScreen("devices"),
     requestPermission,
     continueWithDemoLocation,
     saveProfile,

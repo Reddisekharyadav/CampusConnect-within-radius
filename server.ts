@@ -7,6 +7,7 @@ import cors from "cors";
 import dotenv from "dotenv";
 import { Server } from "socket.io";
 import http from "http";
+import { computeDeviceSignalEstimate } from "./src/utils/deviceSignal";
 
 dotenv.config();
 
@@ -745,6 +746,295 @@ interface ConnectedUserState {
 }
 
 const connectedUsers = new Map<string, ConnectedUserState>();
+
+// ─── Anonymous Nearby Devices (Same Wi-Fi, Bluetooth & Zero-Install Invite) ─
+type DeviceFormFactor = "phone" | "tablet" | "laptop" | "desktop";
+type DeviceMatchReason =
+  | "same_wifi"
+  | "bluetooth_beacon"
+  | "wifi_and_bluetooth"
+  | "nearby_code"
+  | "direct_invite";
+
+interface NearbyDeviceState {
+  socketId: string;
+  deviceId: string;
+  deviceCode: string;
+  deviceType: DeviceFormFactor;
+  platformLabel: string;
+  bluetoothReady: boolean;
+  bluetoothBeaconHash?: string;
+  bluetoothBeaconLabel?: string;
+  roomCode?: string;
+  roomCodeHash?: string;
+  inviteToken: string;
+  inviteGreeting: string;
+  pairedDeviceIds: Set<string>;
+  greetedDeviceIds: Set<string>;
+  networkGroupId: string;
+  rttMs?: number;
+  latitude?: number;
+  longitude?: number;
+  joinedAt: string;
+  lastSeenAt: number;
+}
+
+const DEFAULT_INVITE_GREETING = "Hi! Want to chat anonymously nearby?";
+const NEARBY_NETWORK_SECRET = crypto.randomBytes(32);
+const nearbyDevicesBySocket = new Map<string, NearbyDeviceState>();
+const nearbyDeviceRateWindow = new Map<string, number[]>();
+
+const hashNearbyKey = (namespace: string, rawValue: string): string =>
+  crypto
+    .createHmac("sha256", NEARBY_NETWORK_SECRET)
+    .update(`${namespace}:${rawValue}`)
+    .digest("hex")
+    .slice(0, 20);
+
+const sanitizeDeviceType = (value: unknown): DeviceFormFactor => {
+  if (
+    value === "phone" ||
+    value === "tablet" ||
+    value === "laptop" ||
+    value === "desktop"
+  ) {
+    return value;
+  }
+  return "laptop";
+};
+
+const sanitizeRoomCode = (value: unknown): string | undefined => {
+  if (typeof value !== "string") return undefined;
+  const cleaned = value
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, "")
+    .slice(0, 16);
+  return cleaned.length >= 2 ? cleaned : undefined;
+};
+
+const sanitizeInviteToken = (value: unknown): string | undefined => {
+  if (typeof value !== "string") return undefined;
+  const cleaned = value.trim().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
+  return cleaned.length >= 8 ? cleaned : undefined;
+};
+
+const extractSocketNetworkGroupId = (
+  headers: Record<string, string | string[] | undefined>,
+  remoteAddress: string | undefined
+): string => {
+  const forwarded = headers["x-forwarded-for"];
+  const rawForwarded = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+  const firstHop =
+    typeof rawForwarded === "string" && rawForwarded.trim()
+      ? rawForwarded.split(",")[0].trim()
+      : "";
+  let ip = firstHop || (remoteAddress ?? "unknown").trim();
+  if (ip.startsWith("::ffff:")) {
+    ip = ip.slice(7);
+  }
+  if (ip === "::1" || ip === "0:0:0:0:0:0:0:1") {
+    ip = "127.0.0.1";
+  }
+  return `wifi_${hashNearbyKey("wifi", ip || "unknown")}`;
+};
+
+const generateAnonymousDeviceIdentity = (): {
+  deviceId: string;
+  deviceCode: string;
+  inviteToken: string;
+} => {
+  const hex = crypto.randomBytes(4).toString("hex");
+  const inviteToken = crypto.randomBytes(9).toString("base64url");
+  return {
+    deviceId: `dev_${hex}`,
+    deviceCode: `Device #${hex.slice(0, 4).toUpperCase()}`,
+    inviteToken,
+  };
+};
+
+const getDeviceMatchReason = (
+  a: NearbyDeviceState,
+  b: NearbyDeviceState
+): DeviceMatchReason | null => {
+  if (a.socketId === b.socketId) return null;
+
+  // Explicit direct invite link / QR pairing always connects both devices across any network
+  if (a.pairedDeviceIds.has(b.deviceId) || b.pairedDeviceIds.has(a.deviceId)) {
+    return "direct_invite";
+  }
+
+  // If either device entered a custom nearby/hotspot code, only match peers on that exact code
+  if (a.roomCodeHash || b.roomCodeHash) {
+    if (a.roomCodeHash && a.roomCodeHash === b.roomCodeHash) {
+      return "nearby_code";
+    }
+    return null;
+  }
+
+  const sameWifi = a.networkGroupId === b.networkGroupId;
+  const sameBtBeacon = Boolean(
+    a.bluetoothBeaconHash &&
+      b.bluetoothBeaconHash &&
+      a.bluetoothBeaconHash === b.bluetoothBeaconHash
+  );
+
+  if (sameWifi && sameBtBeacon) return "wifi_and_bluetooth";
+  if (sameBtBeacon) return "bluetooth_beacon";
+  if (sameWifi) return "same_wifi";
+  return null;
+};
+
+const serializeNearbyDeviceSelf = (state: NearbyDeviceState) => ({
+  deviceId: state.deviceId,
+  deviceCode: state.deviceCode,
+  deviceType: state.deviceType,
+  platformLabel: state.platformLabel,
+  bluetoothReady: state.bluetoothReady,
+  ...(state.bluetoothBeaconLabel
+    ? { bluetoothBeaconLabel: state.bluetoothBeaconLabel }
+    : {}),
+  ...(state.roomCode ? { roomCode: state.roomCode } : {}),
+  inviteToken: state.inviteToken,
+  inviteGreeting: state.inviteGreeting,
+  joinedAt: state.joinedAt,
+});
+
+const sanitizeRttMs = (value: unknown): number | undefined => {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return undefined;
+  return Math.min(5000, Math.max(1, Math.round(num)));
+};
+
+const getDiscoverablePeersForDevice = (viewer: NearbyDeviceState) => {
+  const peers: Array<{
+    deviceId: string;
+    deviceCode: string;
+    deviceType: DeviceFormFactor;
+    platformLabel: string;
+    bluetoothReady: boolean;
+    hasBluetoothBeacon: boolean;
+    matchReason: DeviceMatchReason;
+    signalBars: 1 | 2 | 3 | 4;
+    signalPercent: number;
+    proximityTier: "very_close" | "close" | "nearby" | "in_range";
+    proximityLabel: string;
+    approxDistanceLabel: string;
+    approxDistanceMeters: number;
+    latencyMs?: number;
+    joinedAt: string;
+  }> = [];
+
+  nearbyDevicesBySocket.forEach((candidate) => {
+    const matchReason = getDeviceMatchReason(viewer, candidate);
+    if (!matchReason) return;
+
+    const exactDistanceMeters =
+      isValidCoordinate(viewer.latitude, viewer.longitude) &&
+      isValidCoordinate(candidate.latitude, candidate.longitude)
+        ? getDistance(
+            viewer.latitude!,
+            viewer.longitude!,
+            candidate.latitude!,
+            candidate.longitude!
+          )
+        : undefined;
+
+    const signal = computeDeviceSignalEstimate({
+      matchReason,
+      sameWifi: viewer.networkGroupId === candidate.networkGroupId,
+      viewerRttMs: viewer.rttMs,
+      peerRttMs: candidate.rttMs,
+      exactDistanceMeters,
+    });
+
+    peers.push({
+      deviceId: candidate.deviceId,
+      deviceCode: candidate.deviceCode,
+      deviceType: candidate.deviceType,
+      platformLabel: candidate.platformLabel,
+      bluetoothReady: candidate.bluetoothReady,
+      hasBluetoothBeacon: Boolean(candidate.bluetoothBeaconHash),
+      matchReason,
+      signalBars: signal.signalBars,
+      signalPercent: signal.signalPercent,
+      proximityTier: signal.proximityTier,
+      proximityLabel: signal.proximityLabel,
+      approxDistanceLabel: signal.approxDistanceLabel,
+      approxDistanceMeters: signal.approxDistanceMeters,
+      ...(signal.latencyMs !== undefined ? { latencyMs: signal.latencyMs } : {}),
+      joinedAt: candidate.joinedAt,
+    });
+  });
+
+  // Sort closest / strongest signal first so users immediately identify who is closest
+  return peers.sort((a, b) => {
+    if (b.signalPercent !== a.signalPercent) {
+      return b.signalPercent - a.signalPercent;
+    }
+    if (a.approxDistanceMeters !== b.approxDistanceMeters) {
+      return a.approxDistanceMeters - b.approxDistanceMeters;
+    }
+    return new Date(b.joinedAt).getTime() - new Date(a.joinedAt).getTime();
+  });
+};
+
+const emitPeersToSocket = (state: NearbyDeviceState) => {
+  io.to(state.socketId).emit(
+    "nearby-devices:peers",
+    getDiscoverablePeersForDevice(state)
+  );
+};
+
+const broadcastNearbyDeviceUpdates = (
+  affectedStates: Array<NearbyDeviceState | undefined>
+) => {
+  const notifiedSockets = new Set<string>();
+  const validAffected = affectedStates.filter(
+    (s): s is NearbyDeviceState => Boolean(s)
+  );
+  if (validAffected.length === 0) return;
+
+  nearbyDevicesBySocket.forEach((candidate) => {
+    const isAffected = validAffected.some(
+      (changed) =>
+        changed.socketId === candidate.socketId ||
+        changed.networkGroupId === candidate.networkGroupId ||
+        changed.pairedDeviceIds.has(candidate.deviceId) ||
+        candidate.pairedDeviceIds.has(changed.deviceId) ||
+        (changed.roomCodeHash && changed.roomCodeHash === candidate.roomCodeHash) ||
+        (changed.bluetoothBeaconHash &&
+          changed.bluetoothBeaconHash === candidate.bluetoothBeaconHash)
+    );
+    if (isAffected && !notifiedSockets.has(candidate.socketId)) {
+      notifiedSockets.add(candidate.socketId);
+      emitPeersToSocket(candidate);
+    }
+  });
+};
+
+const detachNearbyDevicePairings = (leaving: NearbyDeviceState) => {
+  nearbyDevicesBySocket.forEach((candidate) => {
+    candidate.pairedDeviceIds.delete(leaving.deviceId);
+    candidate.greetedDeviceIds.delete(leaving.deviceId);
+  });
+};
+
+const checkNearbyDeviceRateLimit = (socketId: string): boolean => {
+  const now = Date.now();
+  const windowMs = 10_000;
+  const maxMsgs = 20;
+  const timestamps = (nearbyDeviceRateWindow.get(socketId) ?? []).filter(
+    (ts) => now - ts < windowMs
+  );
+  if (timestamps.length >= maxMsgs) {
+    nearbyDeviceRateWindow.set(socketId, timestamps);
+    return false;
+  }
+  timestamps.push(now);
+  nearbyDeviceRateWindow.set(socketId, timestamps);
+  return true;
+};
 
 // ─── Server-Side Session Token Auth ────────────────────────────────────────
 const tokenHashToUserKey = new Map<string, string>();
@@ -1882,7 +2172,378 @@ io.on("connection", (socket) => {
     }
   );
 
+  // ─── Anonymous Nearby Devices (Wi-Fi, Bluetooth & Zero-Install Invite) ──
+  socket.on(
+    "nearby-devices:announce",
+    (
+      data: {
+        deviceType?: DeviceFormFactor;
+        platformLabel?: string;
+        bluetoothReady?: boolean;
+        bluetoothBeaconName?: string;
+        roomCode?: string;
+        inviteToken?: string;
+        inviteGreeting?: string;
+        rttMs?: number;
+        latitude?: number;
+        longitude?: number;
+        rotateId?: boolean;
+      } = {},
+      ack?: (response: {
+        ok: boolean;
+        self?: ReturnType<typeof serializeNearbyDeviceSelf>;
+        peers?: ReturnType<typeof getDiscoverablePeersForDevice>;
+        joinedPeerId?: string;
+        inviteExpired?: boolean;
+        error?: string;
+      }) => void
+    ) => {
+      const previous = nearbyDevicesBySocket.get(socket.id);
+      const shouldRotate = !previous || Boolean(data?.rotateId);
+      const identity = shouldRotate
+        ? generateAnonymousDeviceIdentity()
+        : {
+            deviceId: previous.deviceId,
+            deviceCode: previous.deviceCode,
+            inviteToken: previous.inviteToken,
+          };
+
+      if (previous && shouldRotate) {
+        detachNearbyDevicePairings(previous);
+      }
+
+      const networkGroupId = extractSocketNetworkGroupId(
+        socket.handshake.headers as Record<string, string | string[] | undefined>,
+        socket.handshake.address
+      );
+      const safeDeviceType = sanitizeDeviceType(data?.deviceType);
+      const safePlatformLabel =
+        sanitizeString(data?.platformLabel, 40) || "Nearby Device";
+      const safeRoomCode = sanitizeRoomCode(data?.roomCode);
+      const safeBtLabel = sanitizeString(data?.bluetoothBeaconName, 48);
+      const safeBtHash = safeBtLabel
+        ? hashNearbyKey("bt", safeBtLabel.toLowerCase())
+        : undefined;
+      const safeGreeting =
+        sanitizeString(data?.inviteGreeting, 200) ||
+        previous?.inviteGreeting ||
+        DEFAULT_INVITE_GREETING;
+      const safeRttMs = sanitizeRttMs(data?.rttMs) ?? previous?.rttMs;
+      const hasCoords = isValidCoordinate(data?.latitude, data?.longitude);
+
+      const nextState: NearbyDeviceState = {
+        socketId: socket.id,
+        deviceId: identity.deviceId,
+        deviceCode: identity.deviceCode,
+        deviceType: safeDeviceType,
+        platformLabel: safePlatformLabel,
+        bluetoothReady: Boolean(data?.bluetoothReady),
+        bluetoothBeaconHash: safeBtHash,
+        bluetoothBeaconLabel: safeBtLabel || undefined,
+        roomCode: safeRoomCode,
+        roomCodeHash: safeRoomCode
+          ? hashNearbyKey("room", safeRoomCode)
+          : undefined,
+        inviteToken: identity.inviteToken,
+        inviteGreeting: safeGreeting,
+        pairedDeviceIds: shouldRotate
+          ? new Set<string>()
+          : new Set(previous?.pairedDeviceIds ?? []),
+        greetedDeviceIds: shouldRotate
+          ? new Set<string>()
+          : new Set(previous?.greetedDeviceIds ?? []),
+        networkGroupId,
+        rttMs: safeRttMs,
+        latitude: hasCoords ? Number(data?.latitude) : previous?.latitude,
+        longitude: hasCoords ? Number(data?.longitude) : previous?.longitude,
+        joinedAt: previous?.joinedAt ?? new Date().toISOString(),
+        lastSeenAt: Date.now(),
+      };
+
+      let joinedPeer: NearbyDeviceState | undefined;
+      let inviteExpired = false;
+      const incomingToken = sanitizeInviteToken(data?.inviteToken);
+      if (incomingToken) {
+        nearbyDevicesBySocket.forEach((candidate) => {
+          if (
+            candidate.socketId !== socket.id &&
+            candidate.inviteToken === incomingToken
+          ) {
+            joinedPeer = candidate;
+          }
+        });
+
+        if (joinedPeer) {
+          nextState.pairedDeviceIds.add(joinedPeer.deviceId);
+          joinedPeer.pairedDeviceIds.add(nextState.deviceId);
+        } else {
+          inviteExpired = true;
+        }
+      }
+
+      nearbyDevicesBySocket.set(socket.id, nextState);
+      broadcastNearbyDeviceUpdates([previous, nextState, joinedPeer]);
+
+      const peers = getDiscoverablePeersForDevice(nextState);
+      const self = serializeNearbyDeviceSelf(nextState);
+      socket.emit("nearby-devices:self", self);
+
+      // Deliver host's instant "Hi" opener once when a guest scans/opens their zero-install invite link
+      if (joinedPeer && !joinedPeer.greetedDeviceIds.has(nextState.deviceId)) {
+        joinedPeer.greetedDeviceIds.add(nextState.deviceId);
+        const openerMsg = {
+          id: crypto.randomUUID(),
+          scope: "direct" as const,
+          fromDeviceId: joinedPeer.deviceId,
+          fromDeviceCode: joinedPeer.deviceCode,
+          fromDeviceType: joinedPeer.deviceType,
+          fromPlatformLabel: joinedPeer.platformLabel,
+          toDeviceId: nextState.deviceId,
+          text: joinedPeer.inviteGreeting || DEFAULT_INVITE_GREETING,
+          timestamp: new Date().toISOString(),
+        };
+        socket.emit("nearby-devices:chat:message", openerMsg);
+        io.to(joinedPeer.socketId).emit("nearby-devices:chat:message", openerMsg);
+      }
+
+      if (typeof ack === "function") {
+        ack({
+          ok: true,
+          self,
+          peers,
+          ...(joinedPeer ? { joinedPeerId: joinedPeer.deviceId } : {}),
+          ...(inviteExpired ? { inviteExpired: true } : {}),
+        });
+      }
+    }
+  );
+
+  socket.on(
+    "nearby-devices:update-greeting",
+    (
+      data: { greeting?: string } = {},
+      ack?: (response: {
+        ok: boolean;
+        inviteGreeting?: string;
+        inviteToken?: string;
+        error?: string;
+      }) => void
+    ) => {
+      const current = nearbyDevicesBySocket.get(socket.id);
+      if (!current) {
+        ack?.({ ok: false, error: "Device session not active" });
+        return;
+      }
+      const nextGreeting =
+        sanitizeString(data?.greeting, 200) || DEFAULT_INVITE_GREETING;
+      current.inviteGreeting = nextGreeting;
+      socket.emit("nearby-devices:self", serializeNearbyDeviceSelf(current));
+      ack?.({
+        ok: true,
+        inviteGreeting: current.inviteGreeting,
+        inviteToken: current.inviteToken,
+      });
+    }
+  );
+
+  socket.on(
+    "nearby-devices:scan",
+    (
+      ack?: (response: {
+        ok: boolean;
+        peers?: ReturnType<typeof getDiscoverablePeersForDevice>;
+        error?: string;
+      }) => void
+    ) => {
+      const current = nearbyDevicesBySocket.get(socket.id);
+      if (!current) {
+        if (typeof ack === "function") {
+          ack({ ok: false, error: "Announce device before scanning" });
+        }
+        return;
+      }
+      current.lastSeenAt = Date.now();
+      const peers = getDiscoverablePeersForDevice(current);
+      socket.emit("nearby-devices:peers", peers);
+      if (typeof ack === "function") {
+        ack({ ok: true, peers });
+      }
+    }
+  );
+
+  socket.on(
+    "nearby-devices:ping",
+    (ack?: (response: { ok: boolean; serverTime: number }) => void) => {
+      if (typeof ack === "function") {
+        ack({ ok: true, serverTime: Date.now() });
+      }
+    }
+  );
+
+  socket.on(
+    "nearby-devices:telemetry",
+    (
+      data: { rttMs?: number; latitude?: number; longitude?: number } = {},
+      ack?: (response: {
+        ok: boolean;
+        peers?: ReturnType<typeof getDiscoverablePeersForDevice>;
+      }) => void
+    ) => {
+      const current = nearbyDevicesBySocket.get(socket.id);
+      if (!current) {
+        ack?.({ ok: false });
+        return;
+      }
+
+      const nextRtt = sanitizeRttMs(data?.rttMs);
+      const hasCoords = isValidCoordinate(data?.latitude, data?.longitude);
+      let changed = false;
+
+      if (nextRtt !== undefined && (current.rttMs === undefined || Math.abs(current.rttMs - nextRtt) >= 8)) {
+        current.rttMs = nextRtt;
+        changed = true;
+      }
+      if (hasCoords) {
+        const nextLat = Number(data?.latitude);
+        const nextLng = Number(data?.longitude);
+        if (current.latitude !== nextLat || current.longitude !== nextLng) {
+          current.latitude = nextLat;
+          current.longitude = nextLng;
+          changed = true;
+        }
+      }
+      current.lastSeenAt = Date.now();
+
+      if (changed) {
+        broadcastNearbyDeviceUpdates([current]);
+      }
+
+      const peers = getDiscoverablePeersForDevice(current);
+      ack?.({ ok: true, peers });
+    }
+  );
+
+  socket.on(
+    "nearby-devices:chat:send",
+    (
+      data: { targetDeviceId?: string; text?: string } = {},
+      ack?: (response: {
+        ok: boolean;
+        message?: {
+          id: string;
+          scope: "direct" | "broadcast";
+          fromDeviceId: string;
+          fromDeviceCode: string;
+          fromDeviceType: DeviceFormFactor;
+          fromPlatformLabel: string;
+          toDeviceId: string;
+          text: string;
+          timestamp: string;
+        };
+        error?: string;
+      }) => void
+    ) => {
+      const sender = nearbyDevicesBySocket.get(socket.id);
+      if (!sender) {
+        ack?.({ ok: false, error: "Start nearby device scan before chatting" });
+        return;
+      }
+      if (!checkNearbyDeviceRateLimit(socket.id)) {
+        ack?.({ ok: false, error: "Too many messages sent. Please wait a moment." });
+        return;
+      }
+
+      const safeText = sanitizeString(data?.text, 500);
+      if (!safeText) {
+        ack?.({ ok: false, error: "Message text cannot be empty" });
+        return;
+      }
+
+      const targetDeviceId = sanitizeString(data?.targetDeviceId, 48);
+      if (!targetDeviceId) {
+        ack?.({ ok: false, error: "Target device is required" });
+        return;
+      }
+
+      if (targetDeviceId === "broadcast") {
+        const message = {
+          id: crypto.randomUUID(),
+          scope: "broadcast" as const,
+          fromDeviceId: sender.deviceId,
+          fromDeviceCode: sender.deviceCode,
+          fromDeviceType: sender.deviceType,
+          fromPlatformLabel: sender.platformLabel,
+          toDeviceId: "broadcast",
+          text: safeText,
+          timestamp: new Date().toISOString(),
+        };
+
+        socket.emit("nearby-devices:chat:message", message);
+        nearbyDevicesBySocket.forEach((candidate) => {
+          if (getDeviceMatchReason(sender, candidate)) {
+            io.to(candidate.socketId).emit("nearby-devices:chat:message", message);
+          }
+        });
+        ack?.({ ok: true, message });
+        return;
+      }
+
+      if (targetDeviceId === sender.deviceId) {
+        ack?.({ ok: false, error: "Cannot message your own device" });
+        return;
+      }
+
+      let targetDevice: NearbyDeviceState | undefined;
+      nearbyDevicesBySocket.forEach((candidate) => {
+        if (candidate.deviceId === targetDeviceId) {
+          targetDevice = candidate;
+        }
+      });
+
+      if (!targetDevice || !getDeviceMatchReason(sender, targetDevice)) {
+        ack?.({
+          ok: false,
+          error: "That nearby device is no longer in range.",
+        });
+        return;
+      }
+
+      const message = {
+        id: crypto.randomUUID(),
+        scope: "direct" as const,
+        fromDeviceId: sender.deviceId,
+        fromDeviceCode: sender.deviceCode,
+        fromDeviceType: sender.deviceType,
+        fromPlatformLabel: sender.platformLabel,
+        toDeviceId: targetDevice.deviceId,
+        text: safeText,
+        timestamp: new Date().toISOString(),
+      };
+
+      socket.emit("nearby-devices:chat:message", message);
+      io.to(targetDevice.socketId).emit("nearby-devices:chat:message", message);
+      ack?.({ ok: true, message });
+    }
+  );
+
+  socket.on("nearby-devices:leave", () => {
+    const leaving = nearbyDevicesBySocket.get(socket.id);
+    if (!leaving) return;
+    nearbyDevicesBySocket.delete(socket.id);
+    nearbyDeviceRateWindow.delete(socket.id);
+    detachNearbyDevicePairings(leaving);
+    broadcastNearbyDeviceUpdates([leaving]);
+  });
+
   socket.on("disconnect", () => {
+    const leavingDevice = nearbyDevicesBySocket.get(socket.id);
+    if (leavingDevice) {
+      nearbyDevicesBySocket.delete(socket.id);
+      nearbyDeviceRateWindow.delete(socket.id);
+      detachNearbyDevicePairings(leavingDevice);
+      broadcastNearbyDeviceUpdates([leavingDevice]);
+    }
+
     const disconnected = connectedUsers.get(socket.id);
     connectedUsers.delete(socket.id);
     if (!disconnected) return;
@@ -1904,7 +2565,11 @@ io.on("connection", (socket) => {
 async function startServer() {
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+      },
       appType: "spa",
     });
     app.use(vite.middlewares);

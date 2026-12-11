@@ -22,10 +22,12 @@ import {
   Star,
   Unlock,
   User,
+  Wifi,
   X,
 } from "lucide-react";
 import { CampusMap } from "./CampusMap";
 import { AnonymousChat } from "./AnonymousChat";
+import { NearbyDevicesPanel } from "./NearbyDevicesPanel";
 import { PWAInstallButton } from "./PWAInstallButton";
 import { ThemeToggle } from "./ThemeToggle";
 import {
@@ -181,6 +183,7 @@ export function PermissionScreen({
   onToggleActivityTag,
   dailyStreak,
   onEnterAnonymous,
+  onOpenNearbyDevices,
   onContinueWithProfile,
   onDemo,
   permissionMessage,
@@ -191,6 +194,7 @@ export function PermissionScreen({
   onToggleActivityTag: (tag: string) => void;
   dailyStreak: DailyStreakState;
   onEnterAnonymous: () => void;
+  onOpenNearbyDevices: () => void;
   onContinueWithProfile: () => void;
   onDemo: () => void;
   permissionMessage: string;
@@ -286,8 +290,17 @@ export function PermissionScreen({
 
           <button
             type="button"
-            onClick={onDemo}
+            onClick={onOpenNearbyDevices}
             className="w-full min-h-[48px] px-5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white text-sm font-semibold hover:bg-slate-800 dark:hover:bg-slate-700 border border-transparent dark:border-slate-700 transition-colors flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <Wifi size={17} aria-hidden="true" />
+            Find Nearby Devices (Wi-Fi / Bluetooth · No Username)
+          </button>
+
+          <button
+            type="button"
+            onClick={onDemo}
+            className="w-full min-h-[44px] px-5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 text-sm font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors flex items-center justify-center gap-2 cursor-pointer"
           >
             <MapIcon size={17} aria-hidden="true" />
             Explore Demo Campus Instantly
@@ -992,6 +1005,7 @@ export function MainScreen({
 
   const navItems: Array<{ id: MainTab; label: string; icon: typeof Compass }> = [
     { id: "radar", label: "Radar", icon: Compass },
+    { id: "devices", label: "Devices", icon: Wifi },
     { id: "chat", label: "Chat", icon: MessageCircle },
     { id: "photos", label: "Photos", icon: Camera },
     { id: "reels", label: "Reels", icon: Film },
@@ -1983,7 +1997,12 @@ export function MainScreen({
           </div>
         ) : null}
 
-        {/* ─── TAB 2: ANONYMOUS NEARBY CHAT ─── */}
+        {/* ─── TAB 2: NEARBY DEVICES (WI-FI / BLUETOOTH · NO USERNAME) ─── */}
+        {activeTab === "devices" ? (
+          <NearbyDevicesPanel active={activeTab === "devices"} coords={coords} />
+        ) : null}
+
+        {/* ─── TAB 3: ANONYMOUS NEARBY CHAT ─── */}
         {activeTab === "chat" ? (
           <AnonymousChat
             myHandle={activeHandle}
@@ -2003,7 +2022,7 @@ export function MainScreen({
           />
         ) : null}
 
-        {/* ─── TAB 3: CAMPUS PHOTOS ─── */}
+        {/* ─── TAB 4: CAMPUS PHOTOS ─── */}
         {activeTab === "photos" ? (
           <CampusPhotoFeed
             photos={photos}
@@ -2013,7 +2032,7 @@ export function MainScreen({
           />
         ) : null}
 
-        {/* ─── TAB 4: CAMPUS REELS ─── */}
+        {/* ─── TAB 5: CAMPUS REELS ─── */}
         {activeTab === "reels" ? (
           <CampusReelsFeed
             reels={reels}
@@ -2027,7 +2046,7 @@ export function MainScreen({
 
       {/* Mobile Fixed Thumb-Zone Bottom Tab Bar (56px height, well under 15% cap) */}
       <nav
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-14 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 items-center"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-14 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 items-center"
         aria-label="Mobile navigation"
       >
         {navItems.map((item) => {

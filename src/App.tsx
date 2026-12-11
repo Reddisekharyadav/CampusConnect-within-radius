@@ -1,9 +1,38 @@
+import { useMemo, useState } from "react";
 import { useCampusRadiusController } from "./hooks/useCampusRadius";
 import { MainScreen, PermissionScreen, ProfileScreen } from "./components/CampusScreens";
+import { NearbyDevicesScreen } from "./components/NearbyDevicesPanel";
 import { OfflineIndicator } from "./components/PWAInstallButton";
+
+function readInitialInviteToken(): string | undefined {
+  if (typeof window === "undefined") return undefined;
+  const token = new URLSearchParams(window.location.search).get("hi")?.trim();
+  return token && token.length >= 8 ? token : undefined;
+}
 
 export default function App() {
   const campus = useCampusRadiusController();
+  const initialInviteToken = useMemo(() => readInitialInviteToken(), []);
+  const [inviteModeActive, setInviteModeActive] = useState(Boolean(initialInviteToken));
+
+  if (inviteModeActive || campus.screen === "devices") {
+    return (
+      <>
+        <NearbyDevicesScreen
+          initialInviteToken={initialInviteToken}
+          onBackToLanding={() => {
+            setInviteModeActive(false);
+            campus.setScreen("permission");
+          }}
+          onOpenCampusMap={() => {
+            setInviteModeActive(false);
+            campus.continueWithDemoLocation(true);
+          }}
+        />
+        <OfflineIndicator />
+      </>
+    );
+  }
 
   if (campus.screen === "permission") {
     return (
@@ -15,6 +44,7 @@ export default function App() {
           onToggleActivityTag={campus.toggleActivityTag}
           dailyStreak={campus.dailyStreak}
           onEnterAnonymous={campus.enterAnonymouslyWithLocation}
+          onOpenNearbyDevices={campus.openNearbyDevicesStandalone}
           onContinueWithProfile={campus.requestPermission}
           onDemo={() => campus.continueWithDemoLocation(true)}
           permissionMessage={campus.permissionMessage}
