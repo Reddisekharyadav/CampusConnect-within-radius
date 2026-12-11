@@ -13,9 +13,19 @@ dotenv.config();
 
 const app = express();
 const server = http.createServer(app);
+const explicitAllowedOrigins = new Set(
+  (process.env.ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((entry) => entry.trim().replace(/\/+$/, "").toLowerCase())
+    .filter(Boolean)
+);
+
 const isAllowedOrigin = (origin: string | undefined): boolean => {
   if (!origin) return true;
+  const normalized = origin.trim().replace(/\/+$/, "").toLowerCase();
+  if (explicitAllowedOrigins.has(normalized)) return true;
   if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return true;
+  if (/^(capacitor|ionic):\/\/localhost$/i.test(origin)) return true;
   if (/^chrome-extension:\/\//i.test(origin)) return true;
   if (/^https:\/\/[a-z0-9-]+\.run\.app$/i.test(origin)) return true;
   return false;

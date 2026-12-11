@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
+import { resolvePublicWebOrigin, resolveSocketUrl } from "../utils/apiConfig";
 import type {
   BluetoothScannedDevice,
   Coordinates,
@@ -83,11 +84,7 @@ function isWebBluetoothSupported(): boolean {
 }
 
 function resolveSocketBaseUrl(): string | undefined {
-  const configuredApi = (import.meta.env.VITE_API_BASE_URL || "").trim();
-  if (!configuredApi || configuredApi.startsWith("/")) {
-    return undefined;
-  }
-  return configuredApi.replace(/\/api\/?$/, "");
+  return resolveSocketUrl();
 }
 
 export function useNearbyDevices(
@@ -529,7 +526,11 @@ export function useNearbyDevices(
 
   const inviteUrl = useMemo(() => {
     if (typeof window === "undefined" || !selfDevice?.inviteToken) return "";
-    const url = new URL(window.location.origin + window.location.pathname);
+    const shareOrigin = resolvePublicWebOrigin();
+    const base = shareOrigin || window.location.origin;
+    const pathname =
+      shareOrigin && shareOrigin !== window.location.origin ? "/" : window.location.pathname;
+    const url = new URL(base + pathname);
     url.searchParams.set("hi", selfDevice.inviteToken);
     return url.toString();
   }, [selfDevice?.inviteToken]);

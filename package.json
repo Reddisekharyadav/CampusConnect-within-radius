@@ -14,10 +14,17 @@
     "preview": "vite preview",
     "preview:web": "vite preview",
     "clean": "rm -rf dist extension/dist",
+    "cap:add:android": "npx cap add android && npm run cap:permissions",
+    "cap:permissions": "node scripts/configure-android-permissions.mjs",
+    "cap:sync": "npm run build && npx cap sync android && npm run cap:permissions",
+    "cap:android": "npm run cap:sync && npx cap open android",
     "lint": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
+    "@capacitor/android": "^7",
+    "@capacitor/cli": "^7",
+    "@capacitor/core": "^7",
     "@google/genai": "^1.29.0",
     "@tailwindcss/vite": "^4.1.14",
     "@types/leaflet": "^1.9.21",

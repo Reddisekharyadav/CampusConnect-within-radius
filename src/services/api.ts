@@ -15,30 +15,10 @@ import type {
   UpdateLocationData,
 } from "../types";
 
-function getDefaultBaseUrl(): string {
-  const configured = import.meta.env.VITE_API_BASE_URL;
-  // Guard against stale localhost:5000 config when hosted on HTTPS
-  if (
-    configured &&
-    typeof window !== "undefined" &&
-    window.location.protocol === "https:" &&
-    /^http:\/\/(localhost|127\.0\.0\.1)/i.test(configured)
-  ) {
-    return "/api";
-  }
-  return configured || "/api";
-}
+import { resolveApiBaseUrl } from "../utils/apiConfig";
 
 function getApiBaseUrl(): string {
-  if (import.meta.env.VITE_IS_EXTENSION === "true") {
-    try {
-      const stored = localStorage.getItem("campusradius_api_url");
-      if (stored) return stored;
-    } catch {
-      // Ignore storage failures in restricted contexts
-    }
-  }
-  return getDefaultBaseUrl();
+  return resolveApiBaseUrl();
 }
 
 const API = axios.create({

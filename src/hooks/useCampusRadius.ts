@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
+import { resolveSocketUrl } from "../utils/apiConfig";
 import {
   addMediaComment,
   blockPeer,
@@ -528,15 +529,7 @@ export function useCampusRadiusController() {
   useEffect(() => {
     if (screen !== "main" || !isTabVisible) return;
 
-    let socketOrigin = window.location.origin;
-    const configuredApi = import.meta.env.VITE_API_BASE_URL;
-    if (configuredApi && /^https?:\/\//i.test(configuredApi)) {
-      try {
-        socketOrigin = new URL(configuredApi).origin;
-      } catch {
-        socketOrigin = window.location.origin;
-      }
-    }
+    const socketOrigin = resolveSocketUrl() || window.location.origin;
 
     const socket = io(socketOrigin, {
       transports: ["websocket", "polling"],

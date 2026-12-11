@@ -99,6 +99,13 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+          cache: gradle
+
+      - name: Configure Gradle Maven Central mirror (prevents HTTP 429 rate limits)
+        working-directory: .
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cp scripts/gradle-maven-mirror.init.gradle "$HOME/.gradle/init.d/maven-mirror.gradle"
 
       - name: Install mobile dependencies
         run: npm install --legacy-peer-deps --no-audit --no-fund
@@ -120,7 +127,17 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+          for attempt in 1 2 3; do
+            if ./gradlew assembleRelease --no-daemon; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            delay=$((attempt * 15))
+            echo "Gradle build attempt $attempt failed; retrying in ${delay}s..."
+            sleep "$delay"
+          done
 
       - name: Verify APK output
         run: |
