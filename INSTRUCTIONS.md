@@ -1,60 +1,77 @@
-# CampusRadius Build & Android Export Instructions
+# CampusRadius — Multi-OS Mobile Download & Build Guide
 
-This project is a full-stack nearby campus discovery PWA built with React, Vite, Express, and Socket.IO, and configured with **Capacitor** for building a native Android APK locally in Android Studio.
+CampusRadius works on **every phone OS** (Android, iPhone/iPad, HarmonyOS, and desktop browsers):
+- **Android phones**: Install directly as a Progressive Web App (PWA) OR download the universal Capacitor Android APK.
+- **iPhone & iPad (iOS / iPadOS)**: Install directly onto the Home Screen via Safari (**Share → Add to Home Screen**), or build a native iOS app via Capacitor + Xcode.
+- **Any other phone or laptop**: Open the web link or scan the QR code in the in-app **Get App** modal—no app store required.
 
-## 1. Build an Android APK Locally with Capacitor & Android Studio
+---
+
+## 1. Automated Android APK Builds (GitHub Actions)
+
+Every push to `main` / `master` (or manual **Actions → Build Android Debug APK → Run workflow**) builds a universal debug APK (`CampusRadius-debug-apk`) compatible with all Android phones:
+
+1. In your GitHub repository, open **Settings → Secrets and variables → Actions → Variables** and optionally add:
+   - `VITE_API_URL`: Your deployed HTTPS backend URL (e.g. `https://your-campusradius-backend.run.app`).
+   - `VITE_ANDROID_APK_URL`: Optional direct download link (for example, a GitHub Release `.apk` URL) to display a 1-tap **Download Android APK** button inside the web app's **Get App** dialog.
+2. Open the **Actions** tab, select the latest **Build Android Debug APK** run, and download the **`CampusRadius-debug-apk`** artifact.
+3. Transfer `app-debug.apk` to any Android phone and open it to install (enable **Install unknown apps** if prompted by Android).
+
+---
+
+## 2. Build an Android APK Locally (Capacitor + Android Studio)
 
 1. **Install dependencies:**
    ```bash
    npm install
    ```
-2. **Point the Android WebView to your deployed backend server:**
-   Create a `.env` file (or pass `VITE_API_URL` inline) with the public HTTPS URL of your running CampusRadius Node/Express server:
+2. **Set your backend URL** in `.env`:
    ```bash
    VITE_API_URL=https://your-campusradius-backend.run.app
    ```
-   - All REST API calls (`https://.../api/...`), Socket.IO real-time connections, and shareable QR invite links automatically derive from `VITE_API_URL`.
-   - For local Android Emulator testing against a backend running on your machine (`http://10.0.2.2:3000`), set `VITE_API_URL=http://10.0.2.2:3000` and `CAPACITOR_ALLOW_CLEARTEXT=true` before syncing.
-3. **Generate the Android project (first time only):**
-   ```bash
-   npm run build
-   npm run cap:add:android
-   ```
-4. **Build the web bundle & sync into Android:**
+   *(For local Android Emulator testing against `http://10.0.2.2:3000`, also set `CAPACITOR_ALLOW_CLEARTEXT=true`.)*
+3. **Build, auto-generate/sync the Android project, and inject permissions:**
    ```bash
    npm run cap:sync
    ```
-   *(Or run `npm run build && npx cap sync android && npm run cap:permissions` directly.)*
-5. **Open in Android Studio & build the APK:**
+   *(Automatically creates `android/` and `android/gradlew` if missing, syncs `dist/`, and configures geolocation, camera, media, notification, and Bluetooth permissions in `AndroidManifest.xml`.)*
+4. **Open in Android Studio & build the APK:**
    ```bash
    npm run cap:android
    ```
-   In Android Studio, wait for Gradle sync to finish, then choose **Build → Build Bundle(s) / APK(s) → Build APK(s)** (or **Generate Signed Bundle / APK** for a release APK).
+   Choose **Build → Build Bundle(s) / APK(s) → Build APK(s)** (or **Generate Signed Bundle / APK** for Play Store / release distribution).
 
-## 2. Android WebView Permissions (Configured Automatically)
+---
 
-Running `npm run cap:add:android`, `npm run cap:sync`, or `npm run cap:permissions` automatically injects the required permissions and optional hardware features into `android/app/src/main/AndroidManifest.xml`:
+## 3. Install & Build for iPhone / iPad (iOS)
 
-- **Geolocation (`ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, optional `hardware.location.gps`)**:
-  Capacitor serves the bundled app over `https://localhost` (`server.androidScheme: "https"` in `capacitor.config.ts`), which keeps `navigator.geolocation` in a secure context inside Android WebView and prompts the user at runtime.
-- **Camera & Media Uploads (`CAMERA`, `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `READ_EXTERNAL_STORAGE` for Android ≤ 12, optional `hardware.camera`)**:
-  Capacitor's `BridgeWebChromeClient` handles `<input type="file" accept="image/*">` and video uploads for Campus Photos, Reels, and chat attachments via Android's native camera and media chooser.
-- **QR Invite Sharing (`?hi=<token>` links)**:
-  QR codes are rendered locally via canvas/data URLs (no extra permission needed). When `VITE_API_URL` is configured, QR links generated inside the Android APK automatically point to your deployed HTTPS domain instead of `https://localhost` so other phones can scan and chat immediately without installing the app.
-- **Nearby Devices Bluetooth & Alerts (`BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, `POST_NOTIFICATIONS`)**:
-  Included for Android 12+/13+ notification and nearby-device compatibility.
-- **Backend CORS**:
-  `server.ts` allows Capacitor origins (`https://localhost`, `capacitor://localhost`, `ionic://localhost`) and any custom origins listed in `ALLOWED_ORIGINS` (comma-separated).
+Because Apple iOS does not allow sideloading `.apk` files, iPhone & iPad users have two native-grade options:
 
-## 3. Backend Setup (MongoDB Atlas)
+### Option A — Instant Home Screen Install (No Mac / App Store Required)
+1. Open your deployed CampusRadius URL in **Safari** on iPhone or iPad.
+2. Tap the **Get App** button (or Safari's **Share** icon) and choose **Add to Home Screen**.
+3. Launch CampusRadius full-screen from the Home Screen icon.
 
-The backend runs in zero-config in-memory preview mode by default, or persists to MongoDB Atlas when `MONGODB_URI` is set:
+### Option B — Native iOS App via Capacitor + Xcode (macOS)
+1. Run:
+   ```bash
+   npm run cap:add:ios
+   npm run cap:ios
+   ```
+2. In Xcode, configure your Apple Developer signing team and deploy to an iPhone, TestFlight, or the App Store.
 
-1. Create a free cluster at [mongodb.com](https://www.mongodb.com/cloud/atlas) and copy your connection string.
-2. Add `MONGODB_URI` to your server environment (`.env` locally, or environment secrets in production).
-3. Whitelist your server's outbound IP (or `0.0.0.0/0` for serverless Cloud Run) under MongoDB Atlas **Network Access**.
+---
 
-## 4. Privacy Safeguards
-- **Opt-in Presence:** Users are only discoverable while the app is open and **Visible nearby** is enabled.
-- **Mutual Radius:** Nearby queries enforce both users' chosen discovery radius.
-- **No Location History:** Only live session coordinates are held in memory; no historical location log is kept.
+## 4. Android WebView Permissions (Configured Automatically)
+
+`scripts/configure-android-permissions.mjs` automatically configures `android/app/src/main/AndroidManifest.xml` with:
+- **Geolocation**: `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, optional `hardware.location.gps` (served over `https://localhost` for secure-context `navigator.geolocation`).
+- **Camera & Media Uploads**: `CAMERA`, `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `READ_EXTERNAL_STORAGE` (Android ≤ 12), optional `hardware.camera`.
+- **Notifications & Nearby Bluetooth**: `POST_NOTIFICATIONS`, `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`.
+- **Backend CORS**: `server.ts` allows Capacitor origins (`https://localhost`, `capacitor://localhost`, `ionic://localhost`) and custom `ALLOWED_ORIGINS`.
+
+---
+
+## 5. Backend Setup (MongoDB Atlas)
+
+The backend runs in zero-config in-memory mode by default, or persists to MongoDB Atlas when `MONGODB_URI` is set in `.env` or production environment variables.

@@ -159,3 +159,20 @@ export function resolvePublicWebOrigin(options?: ApiConfigOptions): string {
   }
   return currentOrigin || remoteOrigin || "";
 }
+
+/**
+ * Resolve an optional direct Android APK download URL from `VITE_ANDROID_APK_URL`.
+ * Only accepts valid http(s) URLs to prevent unsafe schemes.
+ */
+export function resolveAndroidApkUrl(override?: string): string | null {
+  const env = (import.meta.env ?? {}) as Record<string, string | boolean | undefined>;
+  const raw =
+    typeof override === "string"
+      ? override.trim()
+      : typeof env.VITE_ANDROID_APK_URL === "string"
+        ? env.VITE_ANDROID_APK_URL.trim()
+        : "";
+  if (!raw) return null;
+  const parsed = parseHttpUrl(raw);
+  return parsed ? parsed.toString() : null;
+}

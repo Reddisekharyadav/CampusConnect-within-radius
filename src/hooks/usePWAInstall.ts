@@ -5,19 +5,40 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
 }
 
+interface CapacitorBridgeWindow extends Window {
+  Capacitor?: {
+    isNativePlatform?: () => boolean;
+    getPlatform?: () => string;
+  };
+}
+
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalled, setIsInstalled] = useState(false);
   const [isIOS, setIsIOS] = useState(false);
+  const [isAndroid, setIsAndroid] = useState(false);
+  const [isMobile, setIsMobile] = useState(false);
+  const [isCapacitorNative, setIsCapacitorNative] = useState(false);
 
   useEffect(() => {
+    const cap = (window as CapacitorBridgeWindow).Capacitor;
+    const nativeApp = Boolean(cap?.isNativePlatform?.());
+    setIsCapacitorNative(nativeApp);
+
     const isStandalone =
+      nativeApp ||
       window.matchMedia("(display-mode: standalone)").matches ||
       (window.navigator as unknown as { standalone?: boolean }).standalone === true;
     setIsInstalled(isStandalone);
 
     const userAgent = window.navigator.userAgent.toLowerCase();
-    setIsIOS(/iphone|ipad|ipod/.test(userAgent));
+    const iosDevice =
+      /iphone|ipad|ipod/.test(userAgent) ||
+      (window.navigator.platform === "MacIntel" && window.navigator.maxTouchPoints > 1);
+    const androidDevice = /android/.test(userAgent);
+    setIsIOS(iosDevice);
+    setIsAndroid(androidDevice);
+    setIsMobile(iosDevice || androidDevice || /mobile|harmonyos|kaios/.test(userAgent));
 
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
@@ -54,6 +75,9 @@ export function usePWAInstall() {
     isInstallable: Boolean(deferredPrompt),
     isInstalled,
     isIOS,
+    isAndroid,
+    isMobile,
+    isCapacitorNative,
     install,
   };
 }

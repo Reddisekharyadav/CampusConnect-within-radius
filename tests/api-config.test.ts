@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  resolveAndroidApkUrl,
   resolveApiBaseUrl,
   resolvePublicWebOrigin,
   resolveSocketUrl,
@@ -116,5 +117,14 @@ describe("Environment-Configurable API & Socket Base URL (VITE_API_URL)", () => 
         currentOrigin: "https://web-frontend.example.com",
       })
     ).toBe("https://web-frontend.example.com");
+  });
+
+  it("validates optional direct Android APK download URLs safely", () => {
+    expect(
+      resolveAndroidApkUrl("https://github.com/org/repo/releases/latest/download/app-debug.apk")
+    ).toBe("https://github.com/org/repo/releases/latest/download/app-debug.apk");
+    expect(resolveAndroidApkUrl("javascript:alert(1)")).toBeNull();
+    expect(resolveAndroidApkUrl("data:application/vnd.android.package-archive;base64,AA==")).toBeNull();
+    expect(resolveAndroidApkUrl("")).toBeNull();
   });
 });

@@ -1,6 +1,7 @@
 // Routes Maven Central requests through Google's official Maven Central CDN mirror
 // to prevent intermittent HTTP 429 (Too Many Requests) errors on GitHub-hosted runners.
 def googleMavenMirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2"
+def googleMavenMirrorUri = java.net.URI.create(googleMavenMirrorUrl)
 
 def redirectMavenCentral = { RepositoryHandler repos ->
     repos.all { ArtifactRepository repo ->
@@ -10,7 +11,7 @@ def redirectMavenCentral = { RepositoryHandler repos ->
                 currentUrl.startsWith("https://repo.maven.apache.org/maven2") ||
                 currentUrl.startsWith("https://repo1.maven.org/maven2")
             ) {
-                repo.setUrl(uri(googleMavenMirrorUrl))
+                repo.setUrl(googleMavenMirrorUri)
             }
         }
     }
@@ -19,12 +20,12 @@ def redirectMavenCentral = { RepositoryHandler repos ->
 def prependMirror = { RepositoryHandler repos ->
     def hasMirror = repos.any { repo ->
         repo instanceof MavenArtifactRepository &&
-            repo.url?.toString()?.startsWith(googleMavenMirrorUrl)
+            (repo.url?.toString() ?: "").startsWith(googleMavenMirrorUrl)
     }
     if (!hasMirror) {
         repos.maven {
             name = "GoogleMavenCentralMirror"
-            url = uri(googleMavenMirrorUrl)
+            url = googleMavenMirrorUri
         }
     }
     redirectMavenCentral(repos)
@@ -32,7 +33,7 @@ def prependMirror = { RepositoryHandler repos ->
 
 gradle.beforeSettings { settings ->
     prependMirror(settings.pluginManagement.repositories)
-    prependMirror(settings.dependencyResolutionManagement.repositories)
+    redirectMavenCentral(settings.dependencyResolutionManagement.repositories)
 }
 
 allprojects {

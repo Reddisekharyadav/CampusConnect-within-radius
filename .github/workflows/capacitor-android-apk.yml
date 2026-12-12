@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       api_base_url:
-        description: "Optional backend API base URL baked into the PWA (e.g. https://your-app.run.app/api)"
+        description: "Optional backend API base URL baked into the PWA (e.g. https://your-app.run.app)"
         required: false
         default: ""
       build_type:
@@ -29,19 +29,28 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
 
-      - name: Set up Node.js 24
-        uses: actions/setup-node@v6
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version: "20"
 
       - name: Set up Java 21 (Temurin) for Capacitor Android / Gradle
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
-          cache: gradle
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-cap-${{ runner.os }}-${{ hashFiles('package.json', 'capacitor.config.ts') }}
+          restore-keys: |
+            gradle-cap-${{ runner.os }}-
 
       - name: Configure Gradle Maven Central mirror (prevents HTTP 429 rate limits)
         run: |
@@ -49,7 +58,12 @@ jobs:
           cp scripts/gradle-maven-mirror.init.gradle "$HOME/.gradle/init.d/maven-mirror.gradle"
 
       - name: Install project dependencies
-        run: npm install --no-audit --no-fund
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
 
       - name: TypeScript lint check
         run: npm run lint
@@ -61,15 +75,13 @@ jobs:
         env:
           VITE_API_URL: ${{ inputs.api_base_url || vars.VITE_API_URL || vars.VITE_API_BASE_URL || '' }}
           VITE_API_BASE_URL: ${{ inputs.api_base_url || vars.VITE_API_BASE_URL || '' }}
+          VITE_ANDROID_APK_URL: ${{ vars.VITE_ANDROID_APK_URL || '' }}
         run: npm run build
 
       - name: Generate Android native project and configure permissions
         run: |
-          if [ ! -d "android" ]; then
-            npx cap add android
-          fi
-          node scripts/configure-android-permissions.mjs
-          npx cap sync android
+          node scripts/ensure-android-project.mjs
+          test -f android/gradlew
 
       - name: Build installable debug APK
         run: |
@@ -102,7 +114,18 @@ jobs:
             exit 0
           fi
           cd android
-          ./gradlew assembleRelease --no-daemon
+          chmod +x gradlew
+          for attempt in 1 2 3; do
+            if ./gradlew assembleRelease --no-daemon; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            delay=$((attempt * 15))
+            echo "Gradle release attempt $attempt failed; retrying in ${delay}s..."
+            sleep "$delay"
+          done
           UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
             echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > release-keystore.jks
@@ -126,7 +149,7 @@ jobs:
           test -f apk-output/campusradius-pwa-debug.apk
 
       - name: Upload Capacitor Android APK artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v4
         with:
           name: campusradius-pwa-capacitor-apk
           path: apk-output/*.apk
