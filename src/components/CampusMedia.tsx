@@ -3,6 +3,7 @@ import {
   Camera,
   ChevronLeft,
   ChevronRight,
+  Download,
   Film,
   Heart,
   MapPin,
@@ -11,12 +12,16 @@ import {
   Play,
   Plus,
   Send,
+  Share2,
   Shield,
   Volume2,
   VolumeX,
   X,
 } from "lucide-react";
 import type { CampusMediaItem, Coordinates, MediaKind, ReelFilter } from "../types";
+import { isLocalOnlyMode } from "../utils/apiConfig";
+import { dataUrlToBlob, saveMediaBlob } from "../services/offlineStorage";
+import { useResolvedMediaUrl, useResolvedMediaUrls } from "../hooks/useResolvedMedia";
 
 const FILTER_CLASSES: Record<ReelFilter, string> = {
   natural: "",
@@ -155,6 +160,28 @@ async function fileToDataUrl(file: File): Promise<string> {
   });
 }
 
+function ResolvedPhotoImage({
+  mediaUrl,
+  alt,
+  className,
+}: Readonly<{
+  mediaUrl?: string;
+  alt: string;
+  className: string;
+}>) {
+  const resolved = useResolvedMediaUrl(mediaUrl);
+  if (!resolved) {
+    return (
+      <div
+        className={`${className} flex items-center justify-center text-xs text-slate-400 dark:text-slate-500`}
+      >
+        Loading photo…
+      </div>
+    );
+  }
+  return <img src={resolved} alt={alt} referrerPolicy="no-referrer" className={className} />;
+}
+
 // ─── Photo & Reel Upload Modal ─────────────────────────────────────────────
 interface CreateMediaModalProps {
   initialKind: MediaKind;
@@ -198,11 +225,15 @@ export function CreateMediaModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
+  const previewMediaUrl = useResolvedMediaUrl(mediaUrl);
+  const previewSlideUrls = useResolvedMediaUrls(slideUrls);
+
   const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files || []);
     event.target.value = "";
     if (files.length === 0) return;
     setError("");
+    const useLocalBinaryStore = isLocalOnlyMode() || navigator.onLine === false;
 
     try {
       if (kind === "photo") {
@@ -211,19 +242,35 @@ export function CreateMediaModal({
           setError("Please select an image file (JPG, PNG, WebP, GIF).");
           return;
         }
-        const compressed = await fileToCompressedImage(file);
-        setMediaUrl(compressed);
+        const compressedDataUrl = await fileToCompressedImage(file);
+        if (useLocalBinaryStore) {
+          const blob = dataUrlToBlob(compressedDataUrl) ?? file;
+          const blobRef = await saveMediaBlob(blob);
+          setMediaUrl(blobRef);
+        } else {
+          setMediaUrl(compressedDataUrl);
+        }
         setMediaMime("image/jpeg");
         setSlideUrls([]);
       } else {
         const first = files[0];
         if (first.type.startsWith("video/")) {
-          if (first.size > 9 * 1024 * 1024) {
-            setError("Video clips must be under 9 MB for instant campus sharing.");
+          const maxVideoBytes = useLocalBinaryStore ? 35 * 1024 * 1024 : 9 * 1024 * 1024;
+          if (first.size > maxVideoBytes) {
+            setError(
+              useLocalBinaryStore
+                ? "Video clips must be under 35 MB for smooth offline storage and peer transfer."
+                : "Video clips must be under 9 MB for instant campus sharing."
+            );
             return;
           }
-          const dataUrl = await fileToDataUrl(first);
-          setMediaUrl(dataUrl);
+          if (useLocalBinaryStore) {
+            const blobRef = await saveMediaBlob(first);
+            setMediaUrl(blobRef);
+          } else {
+            const dataUrl = await fileToDataUrl(first);
+            setMediaUrl(dataUrl);
+          }
           setMediaMime(first.type);
           setSlideUrls([]);
         } else {
@@ -233,8 +280,17 @@ export function CreateMediaModal({
             setError("Select an MP4/WebM video clip or 1–4 photos to build a reel.");
             return;
           }
-          const slides = await Promise.all(imageFiles.map((f) => fileToCompressedImage(f, 1080)));
-          setSlideUrls(slides);
+          const slidesDataUrls = await Promise.all(
+            imageFiles.map((f) => fileToCompressedImage(f, 1080))
+          );
+          if (useLocalBinaryStore) {
+            const slideRefs = await Promise.all(
+              slidesDataUrls.map((url, idx) => saveMediaBlob(dataUrlToBlob(url) ?? imageFiles[idx]))
+            );
+            setSlideUrls(slideRefs);
+          } else {
+            setSlideUrls(slidesDataUrls);
+          }
           setMediaUrl(undefined);
           setMediaMime("image/jpeg");
         }
@@ -349,25 +405,25 @@ export function CreateMediaModal({
               onChange={handleFileChange}
               className="hidden"
             />
-            {mediaUrl && mediaMime?.startsWith("video/") ? (
+            {previewMediaUrl && mediaMime?.startsWith("video/") ? (
               <video
-                src={mediaUrl}
+                src={previewMediaUrl}
                 controls
                 muted
                 className="mx-auto max-h-56 rounded-xl bg-black"
               />
-            ) : mediaUrl ? (
+            ) : previewMediaUrl ? (
               <img
-                src={mediaUrl}
+                src={previewMediaUrl}
                 alt="Upload preview"
                 className={`mx-auto max-h-56 rounded-xl object-cover ${
                   kind === "reel" ? FILTER_CLASSES[reelFilter] : ""
                 }`}
               />
-            ) : slideUrls.length > 0 ? (
+            ) : previewSlideUrls.length > 0 ? (
               <div className="space-y-2">
                 <div className="grid grid-cols-2 gap-2">
-                  {slideUrls.map((url, idx) => (
+                  {previewSlideUrls.map((url, idx) => (
                     <img
                       key={idx}
                       src={url}
@@ -377,7 +433,7 @@ export function CreateMediaModal({
                   ))}
                 </div>
                 <p className="text-xs text-blue-700 dark:text-blue-400 font-medium">
-                  {slideUrls.length} photo{slideUrls.length > 1 ? "s" : ""} ready for animated reel
+                  {previewSlideUrls.length} photo{previewSlideUrls.length > 1 ? "s" : ""} ready for animated reel
                 </p>
               </div>
             ) : (
@@ -398,10 +454,10 @@ export function CreateMediaModal({
                 <p className="text-sm font-medium text-slate-800 dark:text-slate-100">
                   {kind === "photo"
                     ? "Tap to choose a photo from your device"
-                    : "Upload an MP4/WebM clip or 1–4 photos for an animated Reel"}
+                    : "Upload an MP4/WebM clip (up to 35 MB offline) or 1–4 photos"}
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                  Pinned automatically to your current campus area
+                  Saved directly in IndexedDB · Share phone-to-phone via Quick Share, AirDrop, or Wi-Fi Beam
                 </p>
               </div>
             )}
@@ -519,6 +575,8 @@ export function CreateMediaModal({
 interface PhotoFeedProps {
   photos: CampusMediaItem[];
   onOpenCreate: () => void;
+  onOpenReceive?: () => void;
+  onShareMedia?: (item: CampusMediaItem) => void;
   onToggleLike: (id: string) => void;
   onAddComment: (id: string, text: string) => Promise<void>;
 }
@@ -526,6 +584,8 @@ interface PhotoFeedProps {
 export function CampusPhotoFeed({
   photos,
   onOpenCreate,
+  onOpenReceive,
+  onShareMedia,
   onToggleLike,
   onAddComment,
 }: Readonly<PhotoFeedProps>) {
@@ -553,17 +613,29 @@ export function CampusPhotoFeed({
             Campus Moments
           </h2>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Live photos dropped around your radius—anonymous or named.
+            Local photos saved in IndexedDB — transfer phone-to-phone with zero server.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onOpenCreate}
-          className="min-h-[44px] px-4 rounded-xl bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <Plus size={16} aria-hidden="true" />
-          Upload Photo
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {onOpenReceive ? (
+            <button
+              type="button"
+              onClick={onOpenReceive}
+              className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-sm font-semibold hover:bg-slate-50 dark:hover:bg-slate-700 inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Download size={15} aria-hidden="true" />
+              Receive
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={onOpenCreate}
+            className="min-h-[44px] px-4 rounded-xl bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Plus size={16} aria-hidden="true" />
+            Upload Photo
+          </button>
+        </div>
       </div>
 
       {photos.length === 0 ? (
@@ -615,10 +687,9 @@ export function CampusPhotoFeed({
                 </div>
 
                 {photo.mediaUrl ? (
-                  <img
-                    src={photo.mediaUrl}
+                  <ResolvedPhotoImage
+                    mediaUrl={photo.mediaUrl}
                     alt={photo.caption || photo.spotLabel}
-                    referrerPolicy="no-referrer"
                     className="w-full aspect-[4/3] object-cover bg-slate-100 dark:bg-slate-800"
                   />
                 ) : (
@@ -666,6 +737,17 @@ export function CampusPhotoFeed({
                         <span className="tabular-nums">{photo.comments.length}</span>
                       </button>
                     </div>
+
+                    {onShareMedia ? (
+                      <button
+                        type="button"
+                        onClick={() => onShareMedia(photo)}
+                        className="min-h-[36px] px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Share2 size={14} aria-hidden="true" />
+                        Beam / Share
+                      </button>
+                    ) : null}
                   </div>
 
                   {commentsOpen ? (
@@ -730,6 +812,8 @@ interface ReelsFeedProps {
   reels: CampusMediaItem[];
   initialSelectedId?: string | null;
   onOpenCreate: () => void;
+  onOpenReceive?: () => void;
+  onShareMedia?: (item: CampusMediaItem) => void;
   onToggleLike: (id: string) => void;
   onAddComment: (id: string, text: string) => Promise<void>;
 }
@@ -738,6 +822,8 @@ export function CampusReelsFeed({
   reels,
   initialSelectedId,
   onOpenCreate,
+  onOpenReceive,
+  onShareMedia,
   onToggleLike,
   onAddComment,
 }: Readonly<ReelsFeedProps>) {
@@ -756,16 +842,18 @@ export function CampusReelsFeed({
   }, [initialSelectedId, reels]);
 
   const currentReel = reels[Math.min(activeIndex, Math.max(0, reels.length - 1))];
+  const resolvedReelMediaUrl = useResolvedMediaUrl(currentReel?.mediaUrl);
+  const resolvedReelSlides = useResolvedMediaUrls(currentReel?.slideUrls);
 
   // Cycle photo-to-reel slides smoothly while playing
   useEffect(() => {
     setSlideIdx(0);
-    if (!currentReel?.slideUrls || currentReel.slideUrls.length <= 1 || !isPlaying) return;
+    if (resolvedReelSlides.length <= 1 || !isPlaying) return;
     const timer = window.setInterval(() => {
-      setSlideIdx((prev) => (prev + 1) % (currentReel.slideUrls?.length || 1));
+      setSlideIdx((prev) => (prev + 1) % (resolvedReelSlides.length || 1));
     }, 2800);
     return () => window.clearInterval(timer);
-  }, [currentReel?.id, currentReel?.slideUrls, isPlaying]);
+  }, [currentReel?.id, resolvedReelSlides.length, isPlaying]);
 
   useEffect(() => {
     const vid = videoRef.current;
@@ -775,7 +863,7 @@ export function CampusReelsFeed({
     } else {
       vid.pause();
     }
-  }, [isPlaying, currentReel?.id]);
+  }, [isPlaying, currentReel?.id, resolvedReelMediaUrl]);
 
   const handleSubmitComment = async () => {
     if (!currentReel) return;
@@ -796,17 +884,29 @@ export function CampusReelsFeed({
         <div>
           <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">Campus Reels</h2>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Short clips &amp; animated photo reels from students near you.
+            Short videos &amp; photo reels stored offline — beam directly to nearby phones.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onOpenCreate}
-          className="min-h-[44px] px-4 rounded-xl bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <Film size={16} aria-hidden="true" />
-          Create Reel
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {onOpenReceive ? (
+            <button
+              type="button"
+              onClick={onOpenReceive}
+              className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-sm font-semibold hover:bg-slate-50 dark:hover:bg-slate-700 inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Download size={15} aria-hidden="true" />
+              Receive
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={onOpenCreate}
+            className="min-h-[44px] px-4 rounded-xl bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Film size={16} aria-hidden="true" />
+            Create Reel
+          </button>
+        </div>
       </div>
 
       {!currentReel ? (
@@ -818,7 +918,8 @@ export function CampusReelsFeed({
           />
           <p className="text-sm font-medium text-slate-800 dark:text-slate-100">No reels yet</p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Create the first Campus Reel from a short video or photo stack.
+            Create the first Campus Reel from a short video or photo stack, or tap Receive to load
+            one from a nearby phone.
           </p>
         </div>
       ) : (
@@ -826,11 +927,11 @@ export function CampusReelsFeed({
           {/* Vertical 9:16 Stage */}
           <div className="lg:col-span-6 flex flex-col items-center">
             <div className="relative w-full max-w-[380px] aspect-[9/16] rounded-3xl overflow-hidden bg-slate-950 shadow-lg border border-slate-200 dark:border-slate-800">
-              {currentReel.mediaUrl && currentReel.mediaMime?.startsWith("video/") ? (
+              {resolvedReelMediaUrl && currentReel.mediaMime?.startsWith("video/") ? (
                 <video
                   ref={videoRef}
                   key={currentReel.id}
-                  src={currentReel.mediaUrl}
+                  src={resolvedReelMediaUrl}
                   loop
                   muted={isMuted}
                   playsInline
@@ -839,19 +940,19 @@ export function CampusReelsFeed({
                     FILTER_CLASSES[currentReel.reelFilter || "natural"]
                   }`}
                 />
-              ) : currentReel.slideUrls && currentReel.slideUrls.length > 0 ? (
+              ) : resolvedReelSlides.length > 0 ? (
                 <img
                   key={`${currentReel.id}-${slideIdx}`}
-                  src={currentReel.slideUrls[slideIdx]}
+                  src={resolvedReelSlides[slideIdx % resolvedReelSlides.length]}
                   alt={currentReel.caption || currentReel.spotLabel}
                   referrerPolicy="no-referrer"
                   className={`w-full h-full object-cover ${
                     isPlaying ? "cr-kenburns" : ""
                   } ${FILTER_CLASSES[currentReel.reelFilter || "natural"]}`}
                 />
-              ) : currentReel.mediaUrl ? (
+              ) : resolvedReelMediaUrl ? (
                 <img
-                  src={currentReel.mediaUrl}
+                  src={resolvedReelMediaUrl}
                   alt={currentReel.caption || currentReel.spotLabel}
                   referrerPolicy="no-referrer"
                   className={`w-full h-full object-cover ${
@@ -927,28 +1028,44 @@ export function CampusReelsFeed({
                       </p>
                     ) : null}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onToggleLike(currentReel.id)}
-                    className="flex flex-col items-center gap-1 min-w-[44px] py-1 cursor-pointer"
-                    aria-label="Like reel"
-                  >
-                    <span
-                      className={`w-10 h-10 rounded-full flex items-center justify-center backdrop-blur-xs ${
-                        currentReel.likedByMe
-                          ? "bg-rose-500 text-white"
-                          : "bg-black/45 text-white hover:bg-black/65"
-                      }`}
+                  <div className="flex flex-col items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onToggleLike(currentReel.id)}
+                      className="flex flex-col items-center gap-1 min-w-[44px] py-1 cursor-pointer"
+                      aria-label="Like reel"
                     >
-                      <Heart
-                        size={18}
-                        fill={currentReel.likedByMe ? "currentColor" : "none"}
-                      />
-                    </span>
-                    <span className="text-xs font-semibold tabular-nums">
-                      {currentReel.likes}
-                    </span>
-                  </button>
+                      <span
+                        className={`w-10 h-10 rounded-full flex items-center justify-center backdrop-blur-xs ${
+                          currentReel.likedByMe
+                            ? "bg-rose-500 text-white"
+                            : "bg-black/45 text-white hover:bg-black/65"
+                        }`}
+                      >
+                        <Heart
+                          size={18}
+                          fill={currentReel.likedByMe ? "currentColor" : "none"}
+                        />
+                      </span>
+                      <span className="text-xs font-semibold tabular-nums">
+                        {currentReel.likes}
+                      </span>
+                    </button>
+
+                    {onShareMedia ? (
+                      <button
+                        type="button"
+                        onClick={() => onShareMedia(currentReel)}
+                        className="flex flex-col items-center gap-1 min-w-[44px] py-1 cursor-pointer"
+                        aria-label="Beam or share reel offline"
+                      >
+                        <span className="w-10 h-10 rounded-full bg-black/45 text-white hover:bg-black/65 flex items-center justify-center backdrop-blur-xs">
+                          <Share2 size={17} />
+                        </span>
+                        <span className="text-[11px] font-semibold">Beam</span>
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
               </div>
             </div>

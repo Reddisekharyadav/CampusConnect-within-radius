@@ -2065,7 +2065,6 @@ app.post("/api/chat", async (req, res) => {
     }
 
     const safeUsername = sanitizeString(username, 64);
-    const safeBio = sanitizeString(bio, 300);
     const safeNearbyUsers = Array.isArray(nearbyUsers)
       ? nearbyUsers.slice(0, 8).map((user) => ({
           username: sanitizeString(user?.username, 64),
@@ -2074,62 +2073,8 @@ app.post("/api/chat", async (req, res) => {
         }))
       : [];
 
-    const openRouterKey = process.env.OPENROUTER_API_KEY;
-    const openRouterModel = process.env.OPENROUTER_MODEL || "openrouter/free";
-
-    if (!openRouterKey) {
-      return res.json({
-        reply: buildLocalAssistantReply(safeMessage, safeUsername, safeNearbyUsers),
-      });
-    }
-
-    const contextLines = safeNearbyUsers.length
-      ? safeNearbyUsers
-          .map((user) => `${user.username} (${user.distance}m): ${user.bio || "No bio"}`)
-          .join("\n")
-      : "No nearby users currently available.";
-
-    const prompt = [
-      `Current user: ${safeUsername || "Anonymous"}`,
-      `Bio: ${safeBio}`,
-      `Nearby users:\n${contextLines}`,
-      `User message: ${safeMessage}`,
-    ].join("\n\n");
-
-    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${openRouterKey}`,
-        "Content-Type": "application/json",
-        "HTTP-Referer": process.env.OPENROUTER_SITE_URL || "http://localhost:3000",
-        "X-Title": process.env.OPENROUTER_APP_NAME || "CampusRadius",
-      },
-      body: JSON.stringify({
-        model: openRouterModel,
-        messages: [
-          {
-            role: "system",
-            content:
-              "You are CampusRadius assistant. Keep replies short, helpful, privacy-first, and focused on anonymous nearby chat, campus map discovery, photos, and reels.",
-          },
-          { role: "user", content: prompt },
-        ],
-      }),
-    });
-
-    if (!response.ok) {
-      return res.json({
-        reply: buildLocalAssistantReply(safeMessage, safeUsername, safeNearbyUsers),
-      });
-    }
-
-    const data = (await response.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const reply = data?.choices?.[0]?.message?.content?.trim();
-
     return res.json({
-      reply: reply || buildLocalAssistantReply(safeMessage, safeUsername, safeNearbyUsers),
+      reply: buildLocalAssistantReply(safeMessage, safeUsername, safeNearbyUsers),
     });
   } catch (error) {
     console.error("chat error:", error);

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   resolveAndroidApkUrl,
   resolveApiBaseUrl,
+  resolveIosIpaUrl,
   resolvePublicWebOrigin,
   resolveSocketUrl,
 } from "../src/utils/apiConfig";
@@ -119,12 +120,18 @@ describe("Environment-Configurable API & Socket Base URL (VITE_API_URL)", () => 
     ).toBe("https://web-frontend.example.com");
   });
 
-  it("validates optional direct Android APK download URLs safely", () => {
+  it("validates optional direct Android APK and iOS IPA download URLs safely", () => {
     expect(
       resolveAndroidApkUrl("https://github.com/org/repo/releases/latest/download/app-debug.apk")
     ).toBe("https://github.com/org/repo/releases/latest/download/app-debug.apk");
     expect(resolveAndroidApkUrl("javascript:alert(1)")).toBeNull();
     expect(resolveAndroidApkUrl("data:application/vnd.android.package-archive;base64,AA==")).toBeNull();
     expect(resolveAndroidApkUrl("")).toBeNull();
+
+    expect(
+      resolveIosIpaUrl("https://github.com/org/repo/releases/latest/download/CampusRadius-iOS-unsigned.ipa")
+    ).toBe("https://github.com/org/repo/releases/latest/download/CampusRadius-iOS-unsigned.ipa");
+    expect(resolveIosIpaUrl("javascript:alert(1)")).toBeNull();
+    expect(resolveIosIpaUrl("")).toBeNull();
   });
 });

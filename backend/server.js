@@ -48,8 +48,6 @@ app.use(
 app.use(express.json());
 
 const MONGODB_URI = process.env.MONGODB_URI;
-const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY;
-const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL || "openrouter/free";
 
 let useMemoryStore = !MONGODB_URI;
 const memoryUsers = [];
@@ -227,62 +225,26 @@ app.post("/chat", async (req, res) => {
         }))
       : [];
 
-    if (!OPENROUTER_API_KEY) {
-      return res.json({
-        reply:
-          "OpenRouter is not configured yet. Add OPENROUTER_API_KEY to enable the chatbot."
-      });
+    const lower = message.toLowerCase();
+    let reply;
+    if (lower.includes("privacy") || lower.includes("local") || lower.includes("key")) {
+      reply =
+        "CampusRadius runs locally with no API keys required. Your visibility is opt-in and only active while the app is open.";
+    } else if (safeNearbyUsers.length === 0) {
+      reply =
+        "No nearby users are currently in your radius. Try increasing the radius slider or enabling Visible to nearby users.";
+    } else {
+      const list = safeNearbyUsers
+        .slice(0, 4)
+        .map((user) => `${user.username} (${user.distance}m)`)
+        .join(", ");
+      reply = `Found ${safeNearbyUsers.length} nearby ${safeNearbyUsers.length === 1 ? "person" : "people"}: ${list}.`;
     }
 
-    const contextLines = safeNearbyUsers.length
-      ? safeNearbyUsers
-          .map((user) => `${user.username} (${user.distance}m): ${user.bio || "No bio"}`)
-          .join("\n")
-      : "No nearby users currently available.";
-
-    const prompt = [
-      `Current user: ${username || "unknown"}`,
-      `Bio: ${bio || ""}`,
-      `Nearby users:\n${contextLines}`,
-      `User message: ${message}`
-    ].join("\n\n");
-
-    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${OPENROUTER_API_KEY}`,
-        "Content-Type": "application/json",
-        "HTTP-Referer": process.env.OPENROUTER_SITE_URL || "http://localhost",
-        "X-Title": process.env.OPENROUTER_APP_NAME || "CampusRadius"
-      },
-      body: JSON.stringify({
-        model: OPENROUTER_MODEL,
-        messages: [
-          {
-            role: "system",
-            content:
-              "You are CampusRadius assistant. Keep replies short, helpful, privacy-first, and focused on nearby discovery, profiles, and app usage."
-          },
-          { role: "user", content: prompt }
-        ]
-      })
-    });
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      console.error("openrouter error", errorText);
-      return res.status(502).json({ error: "Chat service failed" });
-    }
-
-    const data = await response.json();
-    const reply = data?.choices?.[0]?.message?.content?.trim();
-
-    return res.json({
-      reply: reply || "I could not generate a response right now."
-    });
+    return res.json({ reply });
   } catch (error) {
     console.error("chat error", error);
-    return res.status(500).json({ error: "Failed to generate chatbot response" });
+    return res.status(500).json({ error: "Failed to generate helper response" });
   }
 });
 

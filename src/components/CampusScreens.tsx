@@ -45,6 +45,8 @@ import {
   CampusReelsFeed,
   CreateMediaModal,
 } from "./CampusMedia";
+import { LocalMediaTransferModal } from "./LocalMediaTransferModal";
+import type { UnpackedCampusDrop } from "../services/p2pMediaTransfer";
 import type { MainTab } from "../hooks/useCampusRadius";
 import type {
   AppNotification,
@@ -539,6 +541,7 @@ export function MainScreen({
   mediaItems,
   selectedReelId,
   onPublishMedia,
+  onImportMediaDrop,
   onToggleMediaLike,
   onAddMediaComment,
   onOpenMediaItem,
@@ -615,6 +618,7 @@ export function MainScreen({
     latitude: number;
     longitude: number;
   }) => Promise<void>;
+  onImportMediaDrop: (drop: UnpackedCampusDrop) => Promise<CampusMediaItem>;
   onToggleMediaLike: (id: string) => void;
   onAddMediaComment: (id: string, text: string) => Promise<void>;
   onOpenMediaItem: (item: CampusMediaItem) => void;
@@ -631,6 +635,9 @@ export function MainScreen({
   const [activityFilter, setActivityFilter] = useState<string | null>(null);
   const [profileModalUsername, setProfileModalUsername] = useState<string | null>(null);
   const [createModalKind, setCreateModalKind] = useState<MediaKind | null>(null);
+  const [transferModal, setTransferModal] = useState<
+    { mode: "send"; item: CampusMediaItem } | { mode: "receive" } | null
+  >(null);
   const [notifOpen, setNotifOpen] = useState(false);
   const [blockedModalOpen, setBlockedModalOpen] = useState(false);
   const [pendingBlockTarget, setPendingBlockTarget] = useState<{
@@ -2027,6 +2034,8 @@ export function MainScreen({
           <CampusPhotoFeed
             photos={photos}
             onOpenCreate={() => setCreateModalKind("photo")}
+            onOpenReceive={() => setTransferModal({ mode: "receive" })}
+            onShareMedia={(item) => setTransferModal({ mode: "send", item })}
             onToggleLike={onToggleMediaLike}
             onAddComment={onAddMediaComment}
           />
@@ -2038,6 +2047,8 @@ export function MainScreen({
             reels={reels}
             initialSelectedId={selectedReelId}
             onOpenCreate={() => setCreateModalKind("reel")}
+            onOpenReceive={() => setTransferModal({ mode: "receive" })}
+            onShareMedia={(item) => setTransferModal({ mode: "send", item })}
             onToggleLike={onToggleMediaLike}
             onAddComment={onAddMediaComment}
           />
@@ -2478,6 +2489,16 @@ export function MainScreen({
           defaultAnonymous={isAnonymous}
           onClose={() => setCreateModalKind(null)}
           onPublish={onPublishMedia}
+        />
+      ) : null}
+
+      {/* Zero-Server P2P & .crdrop Offline Media Transfer Modal */}
+      {transferModal ? (
+        <LocalMediaTransferModal
+          mode={transferModal.mode}
+          item={transferModal.mode === "send" ? transferModal.item : null}
+          onClose={() => setTransferModal(null)}
+          onImportDrop={onImportMediaDrop}
         />
       ) : null}
     </div>

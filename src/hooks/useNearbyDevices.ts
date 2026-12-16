@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
-import { resolvePublicWebOrigin, resolveSocketUrl } from "../utils/apiConfig";
+import { isLocalOnlyMode, resolvePublicWebOrigin, resolveSocketUrl } from "../utils/apiConfig";
+import { computeDeviceSignalEstimate } from "../utils/deviceSignal";
 import type {
   BluetoothScannedDevice,
   Coordinates,
@@ -85,6 +86,34 @@ function isWebBluetoothSupported(): boolean {
 
 function resolveSocketBaseUrl(): string | undefined {
   return resolveSocketUrl();
+}
+
+const LOCAL_DEVICE_CHANNEL = "campusradius_nearby_devices_local_v1";
+const LOCAL_COLORS = ["Cyan", "Amber", "Cobalt", "Mint", "Coral", "Indigo"];
+const LOCAL_ANIMALS = ["Fox", "Owl", "Lynx", "Hawk", "Otter", "Crane"];
+
+function createLocalDeviceSelf(
+  profile: { deviceType: DeviceFormFactor; platformLabel: string },
+  bluetoothReady: boolean,
+  roomCode: string,
+  beacon: string,
+  greeting: string
+): NearbyDeviceSelf {
+  const id = `local_${Math.random().toString(36).slice(2, 10)}`;
+  const color = LOCAL_COLORS[Math.floor(Math.random() * LOCAL_COLORS.length)];
+  const animal = LOCAL_ANIMALS[Math.floor(Math.random() * LOCAL_ANIMALS.length)];
+  return {
+    deviceId: id,
+    deviceCode: `${color} ${animal}`,
+    deviceType: profile.deviceType,
+    platformLabel: `${profile.platformLabel} · Local`,
+    bluetoothReady,
+    bluetoothBeaconLabel: beacon || undefined,
+    roomCode: roomCode || undefined,
+    inviteToken: `local_${Math.random().toString(36).slice(2, 12)}`,
+    inviteGreeting: greeting,
+    joinedAt: new Date().toISOString(),
+  };
 }
 
 export function useNearbyDevices(
@@ -275,6 +304,9 @@ export function useNearbyDevices(
     [bluetoothSupported, localProfile.deviceType, localProfile.platformLabel]
   );
 
+  const localBusRef = useRef<BroadcastChannel | null>(null);
+  const localSelfRef = useRef<NearbyDeviceSelf | null>(null);
+
   useEffect(() => {
     if (!enabled) {
       if (socketRef.current) {
@@ -282,8 +314,133 @@ export function useNearbyDevices(
         socketRef.current.disconnect();
         socketRef.current = null;
       }
+      if (localBusRef.current) {
+        try {
+          if (selfDeviceIdRef.current) {
+            localBusRef.current.postMessage({
+              type: "leave",
+              deviceId: selfDeviceIdRef.current,
+            });
+          }
+          localBusRef.current.close();
+        } catch {
+          // Ignore
+        }
+        localBusRef.current = null;
+      }
       setIsConnected(false);
       setIsScanning(false);
+      return;
+    }
+
+    if (isLocalOnlyMode()) {
+      const self = createLocalDeviceSelf(
+        localProfile,
+        bluetoothSupported,
+        roomCodeRef.current,
+        beaconRef.current,
+        greetingRef.current
+      );
+      selfDeviceIdRef.current = self.deviceId;
+      localSelfRef.current = self;
+      setSelfDevice(self);
+      setIsConnected(true);
+      setIsScanning(false);
+      setError("");
+
+      if (typeof BroadcastChannel !== "undefined") {
+        const ch = new BroadcastChannel(LOCAL_DEVICE_CHANNEL);
+        localBusRef.current = ch;
+
+        const announceSelf = () => {
+          if (!localSelfRef.current) return;
+          ch.postMessage({
+            type: "announce",
+            device: localSelfRef.current,
+            coords: coordsRef.current ?? null,
+          });
+        };
+
+        const handleLocalMsg = (ev: MessageEvent) => {
+          const data = ev.data;
+          if (!data || typeof data !== "object") return;
+          if (data.type === "announce" && data.device?.deviceId && data.device.deviceId !== selfDeviceIdRef.current) {
+            const peerSelf = data.device as NearbyDeviceSelf;
+            const matchReason =
+              peerSelf.roomCode && peerSelf.roomCode === roomCodeRef.current
+                ? ("nearby_code" as const)
+                : ("same_wifi" as const);
+            const estimate = computeDeviceSignalEstimate({
+              matchReason,
+              sameWifi: true,
+              viewerRttMs: 4,
+              peerRttMs: 4,
+            });
+            const peerEntry: NearbyDevicePeer = {
+              deviceId: peerSelf.deviceId,
+              deviceCode: peerSelf.deviceCode,
+              deviceType: peerSelf.deviceType,
+              platformLabel: peerSelf.platformLabel,
+              bluetoothReady: peerSelf.bluetoothReady,
+              hasBluetoothBeacon: Boolean(peerSelf.bluetoothBeaconLabel),
+              matchReason,
+              joinedAt: peerSelf.joinedAt || new Date().toISOString(),
+              ...estimate,
+            };
+            setPeers((prev) => [
+              peerEntry,
+              ...prev.filter((p) => p.deviceId !== peerEntry.deviceId),
+            ]);
+            if (!data.isReply) {
+              ch.postMessage({
+                type: "announce",
+                device: localSelfRef.current,
+                coords: coordsRef.current ?? null,
+                isReply: true,
+              });
+            }
+          } else if (data.type === "leave" && typeof data.deviceId === "string") {
+            setPeers((prev) => prev.filter((p) => p.deviceId !== data.deviceId));
+          } else if (data.type === "chat" && data.message?.id) {
+            const msg = data.message as NearbyDeviceMessage;
+            const myId = selfDeviceIdRef.current;
+            if (msg.scope === "direct" && msg.toDeviceId !== myId && msg.fromDeviceId !== myId) {
+              return;
+            }
+            const channelKey =
+              msg.scope === "broadcast"
+                ? "broadcast"
+                : msg.fromDeviceId === myId
+                ? msg.toDeviceId
+                : msg.fromDeviceId;
+            setMessagesByChannel((prev) => {
+              const existing = prev[channelKey] ?? [];
+              if (existing.some((item) => item.id === msg.id)) return prev;
+              return { ...prev, [channelKey]: [...existing, msg].slice(-120) };
+            });
+            if (msg.fromDeviceId !== myId && activeChannelRef.current !== channelKey) {
+              setUnreadByChannel((prev) => ({
+                ...prev,
+                [channelKey]: (prev[channelKey] ?? 0) + 1,
+              }));
+            }
+          }
+        };
+
+        ch.addEventListener("message", handleLocalMsg);
+        announceSelf();
+
+        return () => {
+          try {
+            ch.postMessage({ type: "leave", deviceId: selfDeviceIdRef.current });
+            ch.removeEventListener("message", handleLocalMsg);
+            ch.close();
+          } catch {
+            // Ignore
+          }
+          localBusRef.current = null;
+        };
+      }
       return;
     }
 
@@ -373,6 +530,17 @@ export function useNearbyDevices(
   }, [enabled, emitAnnounce, measureAndReportTelemetry]);
 
   const scanNow = useCallback(() => {
+    if (isLocalOnlyMode()) {
+      if (localBusRef.current && localSelfRef.current) {
+        localBusRef.current.postMessage({
+          type: "announce",
+          device: localSelfRef.current,
+          coords: coordsRef.current ?? null,
+        });
+      }
+      setError("");
+      return;
+    }
     const socket = socketRef.current;
     if (!socket || !socket.connected) {
       setError("Connecting to nearby radar...");
@@ -398,8 +566,28 @@ export function useNearbyDevices(
     setMessagesByChannel({});
     setUnreadByChannel({});
     setActiveChannelId("broadcast");
+    if (isLocalOnlyMode()) {
+      const nextSelf = createLocalDeviceSelf(
+        localProfile,
+        bluetoothSupported,
+        roomCodeRef.current,
+        beaconRef.current,
+        greetingRef.current
+      );
+      selfDeviceIdRef.current = nextSelf.deviceId;
+      localSelfRef.current = nextSelf;
+      setSelfDevice(nextSelf);
+      if (localBusRef.current) {
+        localBusRef.current.postMessage({
+          type: "announce",
+          device: nextSelf,
+          coords: coordsRef.current ?? null,
+        });
+      }
+      return;
+    }
     emitAnnounce({ rotateId: true });
-  }, [emitAnnounce]);
+  }, [bluetoothSupported, emitAnnounce, localProfile]);
 
   const applyRoomCode = useCallback(
     (nextCode: string) => {
@@ -495,11 +683,39 @@ export function useNearbyDevices(
       targetDeviceId: string,
       text: string
     ): Promise<{ ok: boolean; error?: string }> => {
-      const socket = socketRef.current;
       const trimmed = text.trim();
       if (!trimmed) {
         return { ok: false, error: "Type a message first." };
       }
+
+      if (isLocalOnlyMode()) {
+        const self = localSelfRef.current;
+        if (!self) return { ok: false, error: "Local device initializing..." };
+        const scope = targetDeviceId === "broadcast" ? "broadcast" : "direct";
+        const msg: NearbyDeviceMessage = {
+          id: `local_msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          fromDeviceId: self.deviceId,
+          fromDeviceCode: self.deviceCode,
+          fromDeviceType: self.deviceType,
+          fromPlatformLabel: self.platformLabel,
+          toDeviceId: targetDeviceId,
+          scope,
+          text: trimmed,
+          timestamp: new Date().toISOString(),
+        };
+        const channelKey = scope === "broadcast" ? "broadcast" : targetDeviceId;
+        setMessagesByChannel((prev) => ({
+          ...prev,
+          [channelKey]: [...(prev[channelKey] ?? []), msg].slice(-120),
+        }));
+        if (localBusRef.current) {
+          localBusRef.current.postMessage({ type: "chat", message: msg });
+        }
+        setError("");
+        return { ok: true };
+      }
+
+      const socket = socketRef.current;
       if (!socket || !socket.connected) {
         return { ok: false, error: "Reconnecting to nearby radar..." };
       }

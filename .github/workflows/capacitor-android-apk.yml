@@ -75,7 +75,9 @@ jobs:
         env:
           VITE_API_URL: ${{ inputs.api_base_url || vars.VITE_API_URL || vars.VITE_API_BASE_URL || '' }}
           VITE_API_BASE_URL: ${{ inputs.api_base_url || vars.VITE_API_BASE_URL || '' }}
+          VITE_LOCAL_ONLY: ${{ (inputs.api_base_url || vars.VITE_API_URL || vars.VITE_API_BASE_URL) == '' && 'true' || 'false' }}
           VITE_ANDROID_APK_URL: ${{ vars.VITE_ANDROID_APK_URL || '' }}
+          VITE_IOS_IPA_URL: ${{ vars.VITE_IOS_IPA_URL || '' }}
         run: npm run build
 
       - name: Generate Android native project and configure permissions

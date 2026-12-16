@@ -176,3 +176,82 @@ export function resolveAndroidApkUrl(override?: string): string | null {
   const parsed = parseHttpUrl(raw);
   return parsed ? parsed.toString() : null;
 }
+
+/**
+ * Resolve an optional direct iOS IPA download URL from `VITE_IOS_IPA_URL`.
+ * Only accepts valid http(s) URLs to prevent unsafe schemes.
+ */
+export function resolveIosIpaUrl(override?: string): string | null {
+  const env = (import.meta.env ?? {}) as Record<string, string | boolean | undefined>;
+  const raw =
+    typeof override === "string"
+      ? override.trim()
+      : typeof env.VITE_IOS_IPA_URL === "string"
+        ? env.VITE_IOS_IPA_URL.trim()
+        : "";
+  if (!raw) return null;
+  const parsed = parseHttpUrl(raw);
+  return parsed ? parsed.toString() : null;
+}
+
+export const LOCAL_ONLY_PREF_KEY = "campusradius_local_only_mode";
+
+export interface LocalModeOptions extends ApiConfigOptions {
+  localOnlyEnv?: boolean;
+  isCapacitorNative?: boolean;
+  storedLocalOnlyPref?: boolean | null;
+}
+
+/**
+ * Determines whether CampusRadius should run 100% locally on-device using localStorage
+ * with zero external backend server calls.
+ *
+ * Automatically enabled when:
+ *  - `VITE_LOCAL_ONLY=true` is baked into the build (default for standalone APKs/IPAs when no `VITE_API_URL` is set)
+ *  - Running inside a native Capacitor mobile container (Android APK / iOS IPA) without a configured `VITE_API_URL`
+ *  - User explicitly enabled Local-Only mode in localStorage
+ */
+export function isLocalOnlyMode(options?: LocalModeOptions): boolean {
+  const env = (import.meta.env ?? {}) as Record<string, string | boolean | undefined>;
+
+  if (options && "storedLocalOnlyPref" in options && options.storedLocalOnlyPref !== null) {
+    if (options.storedLocalOnlyPref === true) return true;
+  } else if (typeof window !== "undefined") {
+    try {
+      if (window.localStorage.getItem(LOCAL_ONLY_PREF_KEY) === "true") {
+        return true;
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+  }
+
+  const localEnv =
+    options?.localOnlyEnv !== undefined
+      ? options.localOnlyEnv
+      : env.VITE_LOCAL_ONLY === "true";
+  if (localEnv) return true;
+
+  const configuredRemote = resolveSocketUrl(options);
+  if (configuredRemote) return false;
+
+  const nativeFlag =
+    options?.isCapacitorNative !== undefined
+      ? options.isCapacitorNative
+      : typeof window !== "undefined" &&
+        Boolean(
+          (
+            window as Window & {
+              Capacitor?: { isNativePlatform?: () => boolean };
+            }
+          ).Capacitor?.isNativePlatform?.()
+        );
+  if (nativeFlag) return true;
+
+  const origin = getRuntimeOrigin(options?.currentOrigin);
+  if (/^(capacitor|ionic|file):\/\//i.test(origin)) {
+    return true;
+  }
+
+  return false;
+}

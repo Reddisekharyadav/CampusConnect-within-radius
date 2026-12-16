@@ -50,7 +50,6 @@ export async function startTestServer(): Promise<RunningTestServer> {
       PORT: String(port),
       NODE_ENV: "production",
       MONGODB_URI: "",
-      OPENROUTER_API_KEY: "",
     },
     stdio: "pipe",
   });

@@ -128,6 +128,7 @@ export default function App() {
         mediaItems={campus.mediaItems}
         selectedReelId={campus.selectedReelId}
         onPublishMedia={campus.handlePublishMedia}
+        onImportMediaDrop={campus.handleImportMediaDrop}
         onToggleMediaLike={campus.handleToggleMediaLike}
         onAddMediaComment={campus.handleAddMediaComment}
         onOpenMediaItem={campus.openMediaItem}

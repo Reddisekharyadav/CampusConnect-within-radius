@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import QRCode from "qrcode";
 import { useOnlineStatus, usePWAInstall } from "../hooks/usePWAInstall";
-import { resolveAndroidApkUrl, resolvePublicWebOrigin } from "../utils/apiConfig";
+import { resolveAndroidApkUrl, resolveIosIpaUrl, resolvePublicWebOrigin } from "../utils/apiConfig";
 
 type DeviceTab = "android" | "ios" | "qr";
 
@@ -24,6 +24,7 @@ export function PWAInstallButton({ compact = false }: Readonly<{ compact?: boole
   const [installing, setInstalling] = useState(false);
 
   const apkUrl = resolveAndroidApkUrl();
+  const ipaUrl = resolveIosIpaUrl();
   const shareUrl = resolvePublicWebOrigin() || (typeof window !== "undefined" ? window.location.origin : "");
 
   useEffect(() => {
@@ -228,6 +229,18 @@ export function PWAInstallButton({ compact = false }: Readonly<{ compact?: boole
 
             {activeTab === "ios" ? (
               <div className="mt-4 space-y-3" role="tabpanel">
+                {ipaUrl ? (
+                  <a
+                    href={ipaUrl}
+                    download
+                    rel="noopener noreferrer"
+                    className="w-full min-h-[44px] px-4 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200 hover:bg-blue-100 dark:hover:bg-blue-950/80 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Download size={16} aria-hidden="true" />
+                    <span>Download iOS Package (.ipa)</span>
+                  </a>
+                ) : null}
+
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 p-3.5">
                   <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                     Install on iPhone &amp; iPad (No App Store or APK needed)

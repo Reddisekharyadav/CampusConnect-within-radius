@@ -106,10 +106,33 @@ check(
   initGradle.includes("java.net.URI.create") && !/\buri\(/.test(initGradle)
 );
 
-// 7. GitHub Actions workflows checks
+// 7. iOS native project & Info.plist permissions
+const requiredIosFiles = [
+  "ios/App/App.xcodeproj/project.pbxproj",
+  "ios/App/App/Info.plist",
+  "ios/App/App/public/index.html",
+  "ios/App/Podfile",
+];
+for (const rel of requiredIosFiles) {
+  check(`iOS file ${rel}`, fs.existsSync(path.join(root, rel)));
+}
+const iosPlistPath = path.join(root, "ios/App/App/Info.plist");
+if (fs.existsSync(iosPlistPath)) {
+  const plist = fs.readFileSync(iosPlistPath, "utf8");
+  for (const key of [
+    "NSLocationWhenInUseUsageDescription",
+    "NSCameraUsageDescription",
+    "NSPhotoLibraryUsageDescription",
+  ]) {
+    check(`iOS Info.plist includes ${key}`, plist.includes(`<key>${key}</key>`));
+  }
+}
+
+// 8. GitHub Actions workflows checks (Android, iOS, Server Bundle, CI)
 const workflows = [
   ".github/workflows/build-android-apk.yml",
   ".github/workflows/capacitor-android-apk.yml",
+  ".github/workflows/build-ios-ipa.yml",
   ".github/workflows/ci-and-apk.yml",
 ];
 for (const wf of workflows) {
@@ -119,24 +142,33 @@ for (const wf of workflows) {
     `${wf} avoids setup-java cache:gradle before android/ exists`,
     !/cache:\s*["']?gradle["']?/.test(content)
   );
-  check(`${wf} applies Google Maven Central mirror`, content.includes("gradle-maven-mirror.init.gradle"));
+  if (wf.includes("apk")) {
+    check(`${wf} applies Google Maven Central mirror`, content.includes("gradle-maven-mirror.init.gradle"));
+  }
 }
 
-// 8. .gitignore check (must not ignore android/gradlew or gradle-wrapper.jar)
+// 9. Server bundle completeness in ci-and-apk.yml
+const ciWorkflow = fs.readFileSync(path.join(root, ".github/workflows/ci-and-apk.yml"), "utf8");
+check(
+  "ci-and-apk.yml server bundle copies server.ts runtime imports (deviceSignal.ts + types.ts)",
+  ciWorkflow.includes("src/utils/deviceSignal.ts") && ciWorkflow.includes("src/types.ts")
+);
+
+// 10. .gitignore check (must not ignore android/gradlew or gradle-wrapper.jar)
 const gitignore = fs.readFileSync(path.join(root, ".gitignore"), "utf8");
 check(
   ".gitignore does not ignore android/ or *.jar",
   !/^android\/?\s*$/m.test(gitignore) && !/^\*\.jar\s*$/m.test(gitignore)
 );
 
-// 9. Optional notice if local JDK isn't installed in this container
+// 11. Optional notice if local JDK/Xcode aren't installed in this container
 if (!process.env.JAVA_HOME) {
   warnings.push(
-    "Local container has no JDK/Android SDK; Gradle assembleDebug will execute on GitHub Actions or Android Studio."
+    "Local container has no JDK/Android SDK or macOS Xcode; Android APK and iOS IPA compile on GitHub Actions or locally in Android Studio / Xcode."
   );
 }
 
-console.log(`\nAPK Preflight Summary: ${passed.length} passed, ${errors.length} failed, ${warnings.length} warnings`);
+console.log(`\nAll-OS Mobile & Server Preflight Summary: ${passed.length} passed, ${errors.length} failed, ${warnings.length} warnings`);
 for (const w of warnings) {
   console.warn(`  [WARN] ${w}`);
 }
@@ -146,4 +178,4 @@ if (errors.length > 0) {
   }
   process.exit(1);
 }
-console.log("All APK build prerequisites verified successfully.");
+console.log("All Android APK, iOS IPA, and Server Bundle build prerequisites verified successfully.");

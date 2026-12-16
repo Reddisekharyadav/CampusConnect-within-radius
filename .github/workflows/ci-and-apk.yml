@@ -54,10 +54,16 @@ jobs:
       - name: Stage full-stack server bundle
         run: |
           rm -rf artifacts/server-bundle
-          mkdir -p artifacts/server-bundle
-          cp server.ts package.json tsconfig.json .env.example Dockerfile.web artifacts/server-bundle/
+          mkdir -p artifacts/server-bundle/src/utils
+          cp server.ts package.json package-lock.json tsconfig.json .env.example Dockerfile.web artifacts/server-bundle/
+          cp src/types.ts artifacts/server-bundle/src/types.ts
+          cp src/utils/deviceSignal.ts artifacts/server-bundle/src/utils/deviceSignal.ts
           cp -r dist artifacts/server-bundle/dist
           cp -r backend artifacts/server-bundle/backend
+          test -f artifacts/server-bundle/server.ts
+          test -f artifacts/server-bundle/src/utils/deviceSignal.ts
+          test -f artifacts/server-bundle/src/types.ts
+          test -f artifacts/server-bundle/dist/index.html
 
       - name: Upload Web / PWA artifact
         uses: actions/upload-artifact@v4

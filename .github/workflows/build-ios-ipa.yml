@@ -1,0 +1,89 @@
+name: Build iOS IPA (iPhone & iPad)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      api_url:
+        description: "Optional backend base URL (overrides vars.VITE_API_URL, e.g. https://your-backend.run.app)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios-ipa:
+    name: Build CampusRadius iOS Package (.ipa)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Build web bundle
+        env:
+          VITE_API_URL: ${{ inputs.api_url || vars.VITE_API_URL || '' }}
+          VITE_LOCAL_ONLY: ${{ (inputs.api_url || vars.VITE_API_URL) == '' && 'true' || 'false' }}
+          VITE_ANDROID_APK_URL: ${{ vars.VITE_ANDROID_APK_URL || '' }}
+          VITE_IOS_IPA_URL: ${{ vars.VITE_IOS_IPA_URL || '' }}
+        run: npm run build
+
+      - name: Generate and sync Capacitor iOS project
+        run: |
+          node scripts/ensure-ios-project.mjs
+          test -f ios/App/App.xcodeproj/project.pbxproj
+          test -f ios/App/App/Info.plist
+
+      - name: Install CocoaPods dependencies
+        working-directory: ios/App
+        run: |
+          if [ -f Podfile ]; then
+            pod install
+          fi
+
+      - name: Build unsigned iOS app bundle and package .ipa
+        working-directory: ios/App
+        run: |
+          xcodebuild \
+            -workspace App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+          APP_BUNDLE="build/Build/Products/Release-iphoneos/App.app"
+          test -d "$APP_BUNDLE"
+          rm -rf Payload ../../ipa-output
+          mkdir -p Payload ../../ipa-output
+          cp -R "$APP_BUNDLE" Payload/App.app
+          zip -qry ../../ipa-output/CampusRadius-iOS-unsigned.ipa Payload
+          ls -lh ../../ipa-output/CampusRadius-iOS-unsigned.ipa
+
+      - name: Upload iOS IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CampusRadius-ios-ipa
+          path: ipa-output/CampusRadius-iOS-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30

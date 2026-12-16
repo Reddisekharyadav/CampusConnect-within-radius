@@ -43,10 +43,6 @@ export default defineConfig({
     // Extension reads API URL from chrome.storage, so we inject a sentinel
     // that src/services/api.ts can detect at runtime.
     "import.meta.env.VITE_IS_EXTENSION": JSON.stringify("true"),
-    // Fallback for non-extension env vars
-    "import.meta.env.VITE_GOOGLE_MAPS_API_KEY": JSON.stringify(
-      process.env.VITE_GOOGLE_MAPS_API_KEY ?? ""
-    ),
   },
   build: {
     outDir: "extension/dist",

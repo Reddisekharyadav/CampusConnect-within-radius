@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
-import { resolveSocketUrl } from "../utils/apiConfig";
+import { isLocalOnlyMode, resolveSocketUrl } from "../utils/apiConfig";
+import {
+  getHydratedOwnProfile,
+  hydrateLocalEngine,
+  localImportCampusMedia,
+  saveOwnLocalProfile,
+  subscribeLocalBus,
+} from "../services/localEngine";
+import type { UnpackedCampusDrop } from "../services/p2pMediaTransfer";
 import {
   addMediaComment,
   blockPeer,
@@ -264,6 +272,31 @@ export function useCampusRadiusController() {
   blockedUsernamesRef.current = blockedUsernames;
   const restoredBlocksHandleRef = useRef<string>("");
 
+  // Hydrate offline IndexedDB + localStorage state on mount so saved profile, messages, and chats persist cleanly
+  useEffect(() => {
+    let active = true;
+    void hydrateLocalEngine().then((snapshot) => {
+      if (!active) return;
+      const saved = snapshot.ownProfile;
+      if (saved?.username) {
+        setUsername((prev) => prev || saved.username);
+        setBio((prev) => prev || saved.bio || "");
+        if (Array.isArray(saved.activityTags) && saved.activityTags.length > 0) {
+          setActivityTags(saved.activityTags);
+        }
+        if (saved.gender) {
+          setGender(saved.gender);
+        }
+        if (typeof saved.radius === "number" && saved.radius >= 10 && saved.radius <= 500) {
+          setRadius(saved.radius);
+        }
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // Load any locally persisted blocks when switching handles
   useEffect(() => {
     const cached = loadSavedBlockedForHandle(activeHandle);
@@ -525,9 +558,56 @@ export function useCampusRadiusController() {
     ]
   );
 
-  // Real-time Socket.IO connection (active only while screen === "main" and tab is visible)
+  // Real-time Socket.IO connection (or on-device BroadcastChannel in Local-Only mode)
   useEffect(() => {
     if (screen !== "main" || !isTabVisible) return;
+
+    if (isLocalOnlyMode()) {
+      const unsubscribe = subscribeLocalBus((event) => {
+        if (event.type === "lounge:message") {
+          const msg = event.payload as LoungeMessage;
+          if (!msg?.id || blockedUsernamesRef.current.has(msg.senderAlias.toLowerCase())) return;
+          setLoungeMessages((prev) =>
+            prev.some((m) => m.id === msg.id) ? prev : [...prev, msg].slice(-100)
+          );
+        } else if (event.type === "dm:message") {
+          const msg = event.payload as DirectMessage;
+          if (!msg?.id) return;
+          void refreshThreadsAndNotifications(activeHandleRef.current);
+          const peer = activePeerRef.current;
+          const meKey = activeHandleRef.current.toLowerCase();
+          if (peer) {
+            const peerKey = peer.username.toLowerCase();
+            const matches =
+              (msg.from.toLowerCase() === meKey && msg.to.toLowerCase() === peerKey) ||
+              (msg.from.toLowerCase() === peerKey && msg.to.toLowerCase() === meKey);
+            if (matches) {
+              setDirectMessages((prev) =>
+                prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
+              );
+            }
+          }
+        } else if (event.type === "media:created") {
+          const item = event.payload as CampusMediaItem;
+          if (!item?.id || blockedUsernamesRef.current.has(item.author.toLowerCase())) return;
+          setMediaItems((prev) =>
+            prev.some((m) => m.id === item.id) ? prev : [item, ...prev]
+          );
+        } else if (event.type === "media:updated") {
+          const patch = event.payload as {
+            id: string;
+            likes: number;
+            comments: CampusMediaItem["comments"];
+          };
+          setMediaItems((prev) =>
+            prev.map((m) =>
+              m.id === patch.id ? { ...m, likes: patch.likes, comments: patch.comments } : m
+            )
+          );
+        }
+      });
+      return unsubscribe;
+    }
 
     const socketOrigin = resolveSocketUrl() || window.location.origin;
 
@@ -688,6 +768,12 @@ export function useCampusRadiusController() {
   }, [activePeer, activeHandle]);
 
   const loadSavedProfileIfAny = useCallback(() => {
+    const hydrated = getHydratedOwnProfile();
+    if (hydrated?.username) {
+      setUsername(hydrated.username);
+      setBio(hydrated.bio || "");
+      return hydrated;
+    }
     const savedProfile = safeLocalStorageGet(PROFILE_KEY);
     if (!savedProfile) return null;
     try {
@@ -807,17 +893,26 @@ export function useCampusRadiusController() {
       return;
     }
 
+    const cleanBio = bio.trim();
     safeLocalStorageSet(
       PROFILE_KEY,
-      JSON.stringify({ username: cleanUsername, bio: bio.trim() })
+      JSON.stringify({ username: cleanUsername, bio: cleanBio })
     );
+    saveOwnLocalProfile({
+      username: cleanUsername,
+      bio: cleanBio,
+      activityTags,
+      gender,
+      radius,
+      isAnonymous: false,
+    });
 
     setUsername(cleanUsername);
-    setBio(bio.trim());
+    setBio(cleanBio);
     setIsAnonymous(false);
     setError("");
     setScreen("main");
-  }, [bio, username]);
+  }, [activityTags, bio, gender, radius, username]);
 
   const skipToAnonymous = useCallback(() => {
     if (!coords) {
@@ -1083,6 +1178,21 @@ export function useCampusRadiusController() {
     []
   );
 
+  const handleImportMediaDrop = useCallback(
+    async (drop: UnpackedCampusDrop): Promise<CampusMediaItem> => {
+      const imported = await localImportCampusMedia(drop, coords || demoCoordsRef.current);
+      setMediaItems((prev) => [imported, ...prev.filter((m) => m.id !== imported.id)]);
+      if (imported.kind === "reel") {
+        setSelectedReelId(imported.id);
+        setActiveTab("reels");
+      } else {
+        setActiveTab("photos");
+      }
+      return imported;
+    },
+    [coords]
+  );
+
   const handleToggleMediaLike = useCallback(
     async (mediaId: string) => {
       try {
@@ -1243,6 +1353,7 @@ export function useCampusRadiusController() {
     mediaItems,
     selectedReelId,
     handlePublishMedia,
+    handleImportMediaDrop,
     handleToggleMediaLike,
     handleAddMediaComment,
     openMediaItem,
